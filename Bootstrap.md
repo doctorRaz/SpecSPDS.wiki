@@ -2212,3 +2212,1222 @@ var log = LogManager.GetCurrentClassLogger();
 - ✔ безопасно для nanoCAD
 
 Если нужно — покажу async-вариант или интеграцию с `Application.ShowNotification()`.
+User
+Оформи как решение
+ChatGPT
+Ниже — **оформление как архитектурное решение** (solution outline), пригодное для README / ADR / внутренней документации.
+
+---
+
+# Решение: Инициализация Core, путей, настроек и логирования в nanoCAD-адаптере
+
+## Цель
+
+Обеспечить:
+- единый и предсказуемый старт приложения
+- независимость Core от nanoCAD
+- корректную работу с AppData, настройками и NLog
+- возможность тестирования Core вне адаптера
+
+---
+
+## Контекст и ограничения
+
+- Core — переиспользуемая библиотека
+- nanoCAD — host (адаптер)
+- пути, логирование, assembly metadata — ответственность host
+- настройки должны быть сериализуемыми и управляемыми явно
+- отсутствие DI-контейнера (static допустимы, но ограниченно)
+
+---
+
+## Архитектурные роли
+
+### Core
+- бизнес-логика
+- POCO-настройки
+- runtime-логика без знания host
+
+### Адаптер nanoCAD
+- чтение `AssemblyProduct`
+- работа с файловой системой
+- инициализация логирования
+- точка сборки приложения
+
+---
+
+## Ключевые компоненты
+
+### 1. `AppPaths` (Core / Infrastructure helper)
+
+**Назначение:**  
+Единый источник путей, вычисляемых от `Product`.
+
+**Ответственность:**
+- хранит `Product`
+- вычисляет `AppRoot`, `ConfigDir`, `LogDir`
+- *не* выполняет IO автоматически
+
+```csharp
+public static class AppPaths
+{
+    private static string? _product;
+
+    public static void Initialize(string product)
+    {
+        _product = product;
+    }
+
+    public static string AppRoot =>
+        Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            _product!);
+
+    public static string ConfigDir => Path.Combine(AppRoot, "config");
+    public static string LogDir    => Path.Combine(AppRoot, "logs");
+    public static string ConfigFile =>
+        Path.Combine(ConfigDir, $"{_product}.config");
+
+    public static void Ensure()
+    {
+        Directory.CreateDirectory(ConfigDir);
+        Directory.CreateDirectory(LogDir);
+    }
+}
+```
+
+---
+
+### 2. `ApplicationSettings` (Core)
+
+**Назначение:**  
+Контейнер данных, сериализуемый в XML.
+
+**Принципы:**
+- никаких зависимостей
+- никаких значений `Product` по умолчанию
+- никаких побочных эффектов
+
+```csharp
+public class ApplicationSettings
+{
+    public string ApplicationName { get; set; } = string.Empty;
+    public string Guid { get; set; } = "...";
+    public string MarkerName { get; set; } = "Спецификация";
+    public bool IsSpec { get; set; } = true;
+    public FieldNameSettings FieldNames { get; set; } = new();
+}
+```
+
+---
+
+### 3. `AppSettings` (Core)
+
+**Назначение:**  
+Загрузка / сохранение настроек.
+
+**Принципы:**
+- явные `Load()` и `Save()`
+- сброс через создание нового объекта
+
+---
+
+### 4. `CoreRuntime` (Core)
+
+**Назначение:**  
+Связывает настройки и бизнес-логику без знания host.
+
+```csharp
+public sealed class CoreRuntime
+{
+    public AppSettings Settings { get; }
+
+    public CoreRuntime(AppSettings settings, string product)
+    {
+        Settings = settings;
+
+        if (string.IsNullOrWhiteSpace(settings.Settings.ApplicationName))
+            settings.Settings.ApplicationName = product;
+    }
+}
+```
+
+✔ тестируется вне nanoCAD  
+✔ не знает про пути и логирование
+
+---
+
+### 5. `LogBootstrapper` (nanoCAD adapter)
+
+**Назначение:**  
+Инициализация NLog.
+
+**Особенности:**
+- принимает путь логов извне
+- задаёт переменные **до** загрузки `nlog.config`
+- защищён от повторного вызова
+
+(реализация — см. предыдущий ответ)
+
+---
+
+### 6. `CoreBootstrapper` (nanoCAD adapter)
+
+**Назначение:**  
+**Composition Root** — точка сборки приложения.
+
+**Роль:**
+- получить `Product` из assembly
+- инициализировать пути
+- создать каталоги
+- инициализировать логирование
+- загрузить настройки
+- создать `CoreRuntime`
+
+```csharp
+public static class CoreBootstrapper
+{
+    public static CoreRuntime Runtime { get; private set; }
+
+    public static void Initialize()
+    {
+        var product = AssemblyInfoHelper
+            .GetProductFromAssembly(Assembly.GetExecutingAssembly());
+
+        AppPaths.Initialize(product);
+        AppPaths.Ensure();
+
+        LogBootstrapper.Initialize(AppPaths.LogDir);
+
+        var settings = new AppSettings();
+        settings.Load();
+
+        Runtime = new CoreRuntime(settings, product);
+
+        settings.Save();
+    }
+}
+```
+
+---
+
+## Структура проектов
+
+```text
+SpecSPDS.Core
+ ├─ Domain
+ ├─ Services
+ ├─ Settings
+ │   ├─ ApplicationSettings.cs
+ │   └─ AppSettings.cs
+ └─ Runtime
+     └─ CoreRuntime.cs
+
+SpecSPDS.NanoCad
+ ├─ Bootstrap
+ │   ├─ CoreBootstrapper.cs
+ │   ├─ LogBootstrapper.cs
+ │   └─ AssemblyInfoHelper.cs
+ ├─ Commands
+ └─ UI
+```
+
+---
+
+## Тестирование и отладка
+
+### Unit-тесты
+- `CoreRuntime`
+- `ApplicationSettings`
+- бизнес-логика
+
+### Integration-тесты
+- `AppPaths` + `AppSettings` (с файловой системой)
+
+### Отладка вне nanoCAD
+- console / test host
+- прямое создание `CoreRuntime`
+
+---
+
+## Принятые решения (summary)
+
+| Вопрос | Решение |
+|------|--------|
+Где Bootstrapper | В адаптере nanoCAD |
+Как передаётся Product | Из host → параметром |
+Пути и IO | Через `AppPaths` |
+Логирование | Отдельный `LogBootstrapper` |
+Core знает про nanoCAD | ❌ |
+Settings автосохраняются | ❌ |
+
+---
+
+## Итог
+
+Это решение:
+- чётко разделяет ответственность
+- масштабируется
+- удобно тестируется
+- соответствует практике Composition Root
+
+Если нужно — могу оформить это как **ADR**, **README.md** или **диаграмму зависимостей**.
+User
+AppSettings (Core)
+Напиши полный класс
+ChatGPT
+Ниже — **полный, законченный и корректный класс `AppSettings` для Core**, согласованный с предыдущей архитектурой.
+
+- без зависимостей от nanoCAD
+- без скрытых побочных эффектов
+- с явным жизненным циклом
+- готов к тестированию
+
+---
+
+## `AppSettings` (Core)
+
+```csharp
+using System;
+using System.IO;
+using System.Xml.Serialization;
+
+namespace SpecSPDS.Core.Settings
+{
+    /// <summary>
+    /// Отвечает за загрузку и сохранение ApplicationSettings.
+    /// Не знает о host, логировании и жизненном цикле.
+    /// </summary>
+    public sealed class AppSettings
+    {
+        private static readonly XmlSerializer Serializer =
+            new XmlSerializer(typeof(ApplicationSettings));
+
+        private ApplicationSettings? _settings;
+
+        /// <summary>
+        /// Текущие настройки приложения.
+        /// Доступны после Load().
+        /// </summary>
+        public ApplicationSettings Settings =>
+            _settings ?? throw new InvalidOperationException(
+                "Settings not loaded. Call Load() first.");
+
+        /// <summary>
+        /// Загружает настройки из файла или создаёт default.
+        /// </summary>
+        public void Load()
+        {
+            var path = AppPaths.ConfigFile;
+
+            if (!File.Exists(path))
+            {
+                _settings = new ApplicationSettings();
+                return;
+            }
+
+            try
+            {
+                using var stream = File.OpenRead(path);
+                _settings = (ApplicationSettings)
+                    Serializer.Deserialize(stream)!;
+            }
+            catch
+            {
+                // Повреждённый конфиг — безопасный fallback
+                _settings = new ApplicationSettings();
+            }
+        }
+
+        /// <summary>
+        /// Сохраняет текущие настройки.
+        /// </summary>
+        public void Save()
+        {
+            if (_settings == null)
+                throw new InvalidOperationException(
+                    "Settings not loaded. Call Load() first.");
+
+            var path = AppPaths.ConfigFile;
+            var dir = Path.GetDirectoryName(path)!;
+
+            Directory.CreateDirectory(dir);
+
+            using var stream = File.Create(path);
+            Serializer.Serialize(stream, _settings);
+        }
+
+        /// <summary>
+        /// Сброс настроек к значениям по умолчанию.
+        /// Product подставляется снаружи.
+        /// </summary>
+        public void ResetToDefault(string product)
+        {
+            _settings = new ApplicationSettings
+            {
+                ApplicationName = product
+            };
+
+            Save();
+        }
+    }
+}
+```
+
+---
+
+## Ключевые свойства класса
+
+### ✔ Что он делает
+- читает / пишет XML
+- гарантирует валидное состояние
+- умеет сбрасываться в default
+
+### ❌ Чего он не делает
+- не знает, что такое nanoCAD
+- не инициализирует пути
+- не читает assembly
+- не пишет логи
+
+---
+
+## Контракт использования
+
+```csharp
+var settings = new AppSettings();
+settings.Load();
+
+var cfg = settings.Settings;
+
+cfg.MarkerName = "Спецификация";
+settings.Save();
+```
+
+---
+
+## Почему так, а не иначе
+
+| Решение | Причина |
+|------|--------|
+`Settings` через property | защита от использования до Load |
+Нет автосохранения | контроль жизненного цикла |
+`ResetToDefault(product)` | нет скрытых зависимостей |
+`catch` без проброса | приложение должно стартовать |
+
+---
+
+## Где лежит
+
+```text
+SpecSPDS.Core
+ └─ Settings
+     ├─ AppSettings.cs
+     └─ ApplicationSettings.cs
+```
+
+---
+
+## Итог
+
+Этот `AppSettings`:
+- согласуется с `CoreRuntime`
+- работает в nanoCAD и вне его
+- легко тестируется
+- не создаёт архитектурных долгов
+
+Если нужно — могу:
+- добавить версионирование схемы
+- показать async-вариант
+- оформить unit-тесты
+User
+AppPaths.ConfigFile
+Как он его получил?
+ChatGPT
+Коротко: **`AppPaths.ConfigFile` вычисляется, а не «получается»**.  
+Он становится доступным **только после инициализации `AppPaths`**.
+
+Ниже — разбор по шагам, без неявной магии.
+
+---
+
+## 1. Откуда берётся `ConfigFile`
+
+```csharp
+public static string ConfigFile =>
+    Path.Combine(ConfigDir, $"{_product}.config");
+```
+
+Он зависит от:
+- `_product`
+- `ConfigDir`
+- `AppRoot`
+
+Все три — **производные**.
+
+---
+
+## 2. Ключевой момент: `Initialize(product)`
+
+```csharp
+AppPaths.Initialize(product);
+```
+
+Это **обязательный шаг**, который:
+- сохраняет `product` во внутреннее поле
+- делает возможным вычисление всех путей
+
+Без этого шага:
+
+```csharp
+AppPaths.ConfigFile // ❌ InvalidOperation / NullReference
+```
+
+и это **правильно** — порядок нарушен.
+
+---
+
+## 3. Полный жизненный цикл
+
+```text
+Host (nanoCAD)
+   ↓
+Assembly → Product
+   ↓
+AppPaths.Initialize(product)
+   ↓
+AppPaths.ConfigDir / LogDir / ConfigFile
+```
+
+---
+
+## 4. Минимальная реализация `AppPaths` (корректная)
+
+```csharp
+public static class AppPaths
+{
+    private static string? _product;
+
+    public static void Initialize(string product)
+    {
+        if (string.IsNullOrWhiteSpace(product))
+            throw new ArgumentException(nameof(product));
+
+        _product = product;
+    }
+
+    private static string Product =>
+        _product ?? throw new InvalidOperationException(
+            "AppPaths not initialized");
+
+    public static string AppRoot =>
+        Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            Product);
+
+    public static string ConfigDir =>
+        Path.Combine(AppRoot, "config");
+
+    public static string ConfigFile =>
+        Path.Combine(ConfigDir, $"{Product}.config");
+}
+```
+
+---
+
+## 5. Кто и когда вызывает `Initialize`
+
+**Только `CoreBootstrapper`**, один раз:
+
+```csharp
+AppPaths.Initialize(product);
+```
+
+Это и есть ответ на «как он его получил».
+
+---
+
+## 6. Почему `AppSettings` не передаёт путь сам
+
+```csharp
+new AppSettings(path)
+```
+
+❌ дублирование  
+❌ нарушение единого источника правды  
+❌ сложнее миграции
+
+---
+
+## 7. Минимальное правило
+
+> **Любой код, использующий `AppPaths.*`, обязан гарантировать,  
+> что `Initialize()` уже был вызван.**
+
+В проекте это делает **Bootstrapper**.
+
+---
+
+## Итог
+
+- `ConfigFile` **не хранится**, а **вычисляется**
+- источник данных — `Product`
+- `Product` задаётся **из host**
+- порядок инициализации — критичен и контролируем
+
+Если нужно — могу показать вариант с защитой от повторной инициализации или с lazy-путями.
+User
+AppSettings откуда получает путь?
+Он видит свойства в другой сборке о которой не знает?
+ChatGPT
+Короткий ответ:  
+**`AppSettings` сам путь не «получает» и не «ищет»**.  
+Он **использует инфраструктуру**, которая уже инициализирована ранее.
+
+Длинный и правильный ответ — ниже.
+
+---
+
+## 1. Важное разграничение ролей
+
+### ❌ Неправильное ожидание
+> AppSettings должен знать, откуда взять путь
+
+### ✅ Правильная модель
+> AppSettings **знает, ГДЕ взять путь**, но **не знает, КТО его задал**
+
+---
+
+## 2. Почему AppSettings «видит» AppPaths
+
+> **Он не видит другую сборку — он видит ссылку**
+
+Если:
+- `AppSettings` находится в `Core`
+- `AppPaths` находится в `Core`
+
+то **никакой зависимости от адаптера нет**.
+
+```text
+Adapter (nanoCAD)
+   ↓ reference
+Core
+ ├─ AppPaths
+ ├─ AppSettings
+ └─ CoreBootstrapper
+```
+
+`Core` — единый уровень инфраструктуры.
+
+---
+
+## 3. Как AppSettings получает путь фактически
+
+Пример корректной реализации:
+
+```csharp
+public sealed class AppSettings
+{
+    private readonly string _configPath;
+
+    public AppSettings()
+    {
+        _configPath = AppPaths.ConfigFile;
+        Load();
+    }
+}
+```
+
+**Что здесь важно:**
+
+- `AppSettings` не вычисляет путь
+- `AppSettings` не принимает `product`
+- `AppSettings` не знает про nanoCAD
+- он просто читает **уже инициализированный** `AppPaths`
+
+---
+
+## 4. Где происходит связывание
+
+**Только в одном месте**:
+
+```csharp
+public static class CoreBootstrapper
+{
+    public static void Initialize(string product)
+    {
+        AppPaths.Initialize(product);
+        AppPaths.Ensure();
+
+        LogBootstrapper.Initialize(AppPaths.LogDir);
+    }
+}
+```
+
+Это:
+- точка входа
+- композиционный корень
+- место связывания
+
+---
+
+## 5. Что будет, если порядок нарушен
+
+```csharp
+new AppSettings(); // ❌
+AppPaths.Initialize(product);
+```
+
+Результат:
+```text
+InvalidOperationException: AppPaths not initialized
+```
+
+И это **правильное поведение**, а не ошибка дизайна.
+
+---
+
+## 6. Почему AppSettings НЕ должен получать путь через конструктор
+
+```csharp
+new AppSettings(AppPaths.ConfigFile); // ❌
+```
+
+Проблемы:
+- дублирование инициализации
+- невозможно централизованно поменять структуру путей
+- ломается тестируемость инфраструктуры
+
+---
+
+## 7. Как это выглядит логически
+
+```text
+Adapter (host)
+   ↓
+CoreBootstrapper.Initialize(product)
+   ├─ AppPaths.Initialize(product)
+   ├─ AppPaths.Ensure()
+   └─ LogBootstrapper.Initialize(...)
+          ↓
+       AppSettings.Load()
+```
+
+---
+
+## 8. Ответ на прямой вопрос
+
+> **Он видит свойства в другой сборке о которой не знает?**
+
+**Нет.**
+
+- `AppSettings` знает только `Core`
+- `Core` знает про `AppPaths`
+- `product` приходит **один раз** сверху
+- дальше используется **через инфраструктуру**
+
+---
+
+## Короткое правило
+
+> **Настройки не инициализируют окружение.  
+> Окружение инициализирует настройки.**
+
+Если нужно — покажу схему для юнит-тестов Core без nanoCAD.
+User
+AppPaths.Initialize(product) в адаптере?
+ChatGPT
+**Да.**  
+`AppPaths.Initialize(product)` **должен вызываться в адаптере (nanoCAD)** — и только там.
+
+Ниже — чёткое обоснование.
+
+---
+
+## 1. Почему именно в адаптере
+
+### Адаптер знает:
+- host-приложение (nanoCAD)
+- реальную сборку загрузки
+- `Product / AddonName / Version`
+
+### Core **не знает**:
+- где он загружен
+- под каким именем
+- кто его хостит
+
+Следовательно:
+
+> **Всё, что зависит от окружения — задаётся в адаптере**
+
+`product` — это часть окружения.
+
+---
+
+## 2. Правильная схема инициализации
+
+```text
+nanoCAD
+  └─ Adapter
+       └─ CoreBootstrapper.Initialize(product)
+              ├─ AppPaths.Initialize(product)
+              ├─ AppPaths.Ensure()
+              ├─ LogBootstrapper.Initialize(...)
+              └─ AppSettings.Load()
+```
+
+Адаптер — **точка входа**.
+
+---
+
+## 3. Где физически лежит код
+
+### В адаптере (nanoCAD):
+
+```csharp
+[CommandMethod("SpecSPDS_Init")]
+public void Init()
+{
+    var product = ProductResolver.FromAssembly(typeof(Init).Assembly);
+    CoreBootstrapper.Initialize(product);
+}
+```
+
+---
+
+### В Core:
+
+```csharp
+public static class CoreBootstrapper
+{
+    public static void Initialize(string product)
+    {
+        AppPaths.Initialize(product);
+        AppPaths.Ensure();
+
+        LogBootstrapper.Initialize(AppPaths.LogDir);
+        AppSettings.Initialize();
+    }
+}
+```
+
+---
+
+## 4. Почему нельзя вызывать `AppPaths.Initialize` в Core напрямую
+
+```csharp
+// ❌ ПЛОХО
+public static void Initialize()
+{
+    AppPaths.Initialize("SpecSPDS");
+}
+```
+
+Проблемы:
+- жёсткая привязка к продукту
+- невозможно переиспользовать Core
+- нельзя тестировать Core вне nanoCAD
+- нарушается граница ответственности
+
+---
+
+## 5. Можно ли сделать Initialize в Core без параметров?
+
+**Нет**, если:
+- продукт определяется окружением
+- Core используется разными адаптерами
+- возможна загрузка под разными именами
+
+---
+
+## 6. Минимальное правило
+
+> **Адаптер передаёт контекст.  
+> Core его использует, но не определяет.**
+
+---
+
+## 7. Ответ кратко
+
+| Вопрос | Ответ |
+|------|------|
+| `AppPaths.Initialize(product)` где? | **В адаптере** |
+| Core знает product? | ❌ нет |
+| Core хранит product? | ✔ через `AppPaths` |
+| Core вызывает Initialize? | ✔ через `CoreBootstrapper` |
+| Адаптер вызывает Bootstrapper? | ✔ обязательно |
+
+---
+
+Если нужно — покажу пример **инициализации без nanoCAD** (Console / UnitTest).
+User
+Покажи
+ChatGPT
+Ниже — **полноценный пример инициализации Core без nanoCAD**.  
+Два варианта: **Console** и **UnitTest**. Архитектура та же, что и для адаптера.
+
+---
+
+# 1. Общая схема (одинакова везде)
+
+```text
+Host (Console / Test / nanoCAD)
+   ↓
+product
+   ↓
+CoreBootstrapper.Initialize(product)
+   ├─ AppPaths.Initialize(product)
+   ├─ AppPaths.Ensure()
+   ├─ LogBootstrapper.Initialize(...)
+   └─ AppSettings.Initialize()
+```
+
+Host всегда один:
+- nanoCAD
+- Console
+- UnitTest
+
+---
+
+# 2. Core (без зависимостей от host)
+
+## CoreBootstrapper
+
+```csharp
+public static class CoreBootstrapper
+{
+    private static bool _initialized;
+
+    public static void Initialize(string product)
+    {
+        if (_initialized)
+            return;
+
+        AppPaths.Initialize(product);
+        AppPaths.Ensure();
+
+        LogBootstrapper.Initialize(AppPaths.LogDir);
+
+        AppSettings.Initialize();
+
+        _initialized = true;
+    }
+}
+```
+
+---
+
+## AppPaths
+
+```csharp
+public static class AppPaths
+{
+    private static string? _product;
+
+    public static void Initialize(string product)
+    {
+        if (string.IsNullOrWhiteSpace(product))
+            throw new ArgumentException(nameof(product));
+
+        _product = product;
+    }
+
+    private static string Product =>
+        _product ?? throw new InvalidOperationException("AppPaths not initialized");
+
+    public static string AppRoot =>
+        Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            Product);
+
+    public static string ConfigDir =>
+        Path.Combine(AppRoot, "config");
+
+    public static string LogDir =>
+        Path.Combine(AppRoot, "logs");
+
+    public static string ConfigFile =>
+        Path.Combine(ConfigDir, $"{Product}.config");
+
+    public static void Ensure()
+    {
+        Directory.CreateDirectory(ConfigDir);
+        Directory.CreateDirectory(LogDir);
+    }
+}
+```
+
+---
+
+## AppSettings
+
+```csharp
+public static class AppSettings
+{
+    public static ApplicationSettings Current { get; private set; } = null!;
+
+    public static void Initialize()
+    {
+        var path = AppPaths.ConfigFile;
+
+        if (File.Exists(path))
+        {
+            using var fs = File.OpenRead(path);
+            var serializer = new XmlSerializer(typeof(ApplicationSettings));
+            Current = (ApplicationSettings)serializer.Deserialize(fs)!;
+        }
+        else
+        {
+            Current = new ApplicationSettings();
+            Save();
+        }
+    }
+
+    public static void Save()
+    {
+        using var fs = File.Create(AppPaths.ConfigFile);
+        var serializer = new XmlSerializer(typeof(ApplicationSettings));
+        serializer.Serialize(fs, Current);
+    }
+
+    public static void ResetToDefault()
+    {
+        Current = new ApplicationSettings();
+        Save();
+    }
+}
+```
+
+---
+
+# 3. Инициализация в **Console**
+
+```csharp
+internal static class Program
+{
+    static void Main()
+    {
+        CoreBootstrapper.Initialize("SpecSPDS.Console");
+
+        Console.WriteLine(AppPaths.ConfigFile);
+        Console.WriteLine(AppSettings.Current.ApplicationName);
+    }
+}
+```
+
+Результат:
+```
+%APPDATA%\SpecSPDS.Console\config\SpecSPDS.Console.config
+```
+
+---
+
+# 4. Инициализация в **UnitTest**
+
+```csharp
+[TestFixture]
+public class CoreTests
+{
+    [OneTimeSetUp]
+    public void Setup()
+    {
+        CoreBootstrapper.Initialize("SpecSPDS.Tests");
+    }
+
+    [Test]
+    public void Settings_loaded()
+    {
+        Assert.IsNotNull(AppSettings.Current);
+    }
+
+    [Test]
+    public void Can_reset_settings()
+    {
+        AppSettings.ResetToDefault();
+        Assert.IsTrue(AppSettings.Current.IsSpec);
+    }
+}
+```
+
+Каждый test-run:
+```
+%APPDATA%\SpecSPDS.Tests\
+```
+
+Никакого nanoCAD.
+
+---
+
+# 5. Инициализация в **nanoCAD** (для сравнения)
+
+```csharp
+[CommandMethod("SPEC_INIT")]
+public void Init()
+{
+    var product = ProductResolver.FromAssembly(typeof(Init).Assembly);
+    CoreBootstrapper.Initialize(product);
+}
+```
+
+---
+
+# 6. Ключевые выводы
+
+- Core **одинаков** для всех host
+- product задаётся **снаружи**
+- AppSettings **никогда** не вычисляет путь
+- AppPaths — единый источник правды
+- Bootstrapper — композиционный корень
+
+---
+
+## Короткое правило
+
+> **Если Core можно инициализировать в Console — архитектура правильная.**
+
+Если нужно — покажу вариант с `IHostContext` или с mock-путями для тестов.
+User
+CoreBootstrapper.Initialize("SpecSPDS.Console")
+Где в этом случае он лежит?
+ChatGPT
+Коротко:  
+**он лежит там же, где и всегда — в `Core`**.  
+Меняется **не место**, а **кто его вызывает**.
+
+Ниже — разложено по полкам.
+
+---
+
+## 1. Физическое расположение
+
+```text
+Solution
+│
+├─ SpecSPDS.Core          ← здесь лежит CoreBootstrapper
+│   ├─ Infrastructure
+│   │   ├─ CoreBootstrapper.cs
+│   │   ├─ AppPaths.cs
+│   │   └─ LogBootstrapper.cs
+│   │
+│   ├─ Settings
+│   │   ├─ AppSettings.cs
+│   │   └─ ApplicationSettings.cs
+│   │
+│   └─ Services
+│
+├─ SpecSPDS.NanoCad       ← адаптер
+│   └─ Init.cs
+│
+├─ SpecSPDS.Console       ← тестовый host
+│   └─ Program.cs
+│
+└─ SpecSPDS.Tests         ← unit-тесты
+```
+
+`CoreBootstrapper` **всегда** в `SpecSPDS.Core`.
+
+---
+
+## 2. Кто его вызывает в разных сценариях
+
+### Console
+
+```csharp
+using SpecSPDS.Core.Infrastructure;
+
+class Program
+{
+    static void Main()
+    {
+        CoreBootstrapper.Initialize("SpecSPDS.Console");
+    }
+}
+```
+
+- `SpecSPDS.Console` **имеет ссылку** на `SpecSPDS.Core`
+- больше ничего не нужно
+
+---
+
+### UnitTests
+
+```csharp
+[OneTimeSetUp]
+public void Setup()
+{
+    CoreBootstrapper.Initialize("SpecSPDS.Tests");
+}
+```
+
+- тестовый проект **ссылается** на Core
+- никакого адаптера
+
+---
+
+### nanoCAD
+
+```csharp
+[CommandMethod("SPEC_INIT")]
+public void Init()
+{
+    CoreBootstrapper.Initialize("SpecSPDS.NanoCad");
+}
+```
+
+- адаптер ссылается на Core
+- Core не знает, кто его вызвал
+
+---
+
+## 3. Почему строка `"SpecSPDS.Console"` валидна
+
+Это **не имя сборки Core**.  
+Это **контекст продукта**, переданный host’ом.
+
+```text
+product ≠ assembly name
+product = logical app identity
+```
+
+Используется для:
+- `%APPDATA%\{product}\`
+- имён конфигов
+- логов
+- изоляции окружений
+
+---
+
+## 4. Что было бы неправильно
+
+```csharp
+// ❌ В Core
+CoreBootstrapper.Initialize("SpecSPDS.Core");
+```
+
+Почему:
+- Core не является продуктом
+- Core — библиотека
+- окружение задаёт host
+
+---
+
+## 5. Как это выглядит логически
+
+```text
+[SpecSPDS.Console.exe]
+        ↓
+  CoreBootstrapper.Initialize("SpecSPDS.Console")
+        ↓
+     SpecSPDS.Core.dll
+```
+
+Core не переезжает.  
+Переезжает **точка входа**.
+
+---
+
+## 6. Ответ одним предложением
+
+> **`CoreBootstrapper` всегда лежит в Core;  
+> строка `"SpecSPDS.Console"` — это имя продукта, переданное host’ом, а не место кода.**
+
+Если нужно — покажу, как автоматически формировать `product` из `Assembly` в Console и nanoCAD одинаково.
