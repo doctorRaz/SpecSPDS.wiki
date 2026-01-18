@@ -1,6 +1,6 @@
 # Post-build event проблемы
 
-**User:** drz (razygraev@gmail.com)  
+**User:** drz
 **Created:** 1/12/2026 7:55:08  
 **Updated:** 1/18/2026 11:35:44  
 **Exported:** 1/18/2026 12:49:57  
