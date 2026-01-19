@@ -2,8 +2,8 @@
 
 **User:** dRz  
 **Created:** 1/18/2026 20:56:50  
-**Updated:** 1/18/2026 22:12:55  
-**Exported:** 1/19/2026 6:47:02  
+**Updated:** 1/19/2026 8:23:02  
+**Exported:** 1/19/2026 21:24:20  
 **Link:** [https://chatgpt.com/c/696d1eb8-6f28-832a-a0a8-efc7da993bf6](https://chatgpt.com/c/696d1eb8-6f28-832a-a0a8-efc7da993bf6)  
 
 ## Prompt:
@@ -1058,6 +1058,210 @@ d rfrjq ghjuhfvvt vj;yj ghjcvjnhtnm dct fnhb,ens c,jhrb&
 в сборке
 [assembly: AssemblyTitle("SpecSPDS.nCad.23.0")]
 ??
+
+## Response:
+Короткий ответ:  
+**Это нормально и ожидаемо.**  
+`<Title>` из `Directory.Build.props` **не гарантирует** итоговый `AssemblyTitle`.
+
+Теперь разберём точно — почему так происходит и как это контролировать.
+
+* * *
+
+Почему `<Title>` не совпадает с `AssemblyTitle`
+===============================================
+
+1\. В SDK-проектах `AssemblyTitle` генерируется автоматически
+-------------------------------------------------------------
+
+В `SDK-style` `.csproj` действует правило:
+
+> Если `Title` не задан явно → используется `AssemblyName`.
+
+А `AssemblyName` по умолчанию = имя проекта.
+
+### Пример
+
+```
+SpecSPDS.NCad.23.0.csproj
+```
+
+⇒
+
+```csharp
+[assembly: AssemblyTitle("SpecSPDS.NCad.23.0")]
+```
+
+* * *
+
+2\. Почему твой `<Title>` игнорируется
+--------------------------------------
+
+Это происходит, если:
+
+### Возможные причины
+
+| Причина | Типичная |
+| --- | --- |
+| Проект явно задаёт `<AssemblyTitle>` | часто |
+| Проект отключил `GenerateAssemblyInfo` | иногда |
+| `AssemblyInfo.cs` существует вручную | очень часто |
+| `<Title>` переопределён ниже по приоритету | возможно |
+
+* * *
+
+Проверка №1 — есть ли `AssemblyInfo.cs`
+=======================================
+
+Если в проекте есть файл:
+
+```
+Properties/AssemblyInfo.cs
+```
+
+с содержимым:
+
+```csharp
+[assembly: AssemblyTitle("SpecSPDS.nCad.23.0")]
+```
+
+👉 Он **всегда победит** MSBuild-генерацию.
+
+* * *
+
+Проверка №2 — задан ли `AssemblyTitle` в `.csproj`
+==================================================
+
+```xml
+<PropertyGroup>
+  <AssemblyTitle>SpecSPDS.nCad.23.0</AssemblyTitle>
+</PropertyGroup>
+```
+
+👉 Он переопределит `Directory.Build.props`.
+
+* * *
+
+Проверка №3 — приоритет MSBuild
+===============================
+
+Реальный порядок переопределения
+--------------------------------
+
+```
+Directory.Build.props
+↓
+.csproj
+↓
+Directory.Build.targets
+↓
+AssemblyInfo.cs
+```
+
+👉 Последний выигрывает.
+
+* * *
+
+Как сделать, чтобы `<Title>` работал глобально
+==============================================
+
+Вариант A — принудительно задать `AssemblyTitle`
+------------------------------------------------
+
+В `Directory.Build.props`:
+
+```xml
+<AssemblyTitle>SpecSPDS</AssemblyTitle>
+```
+
+⚠️ А не `<Title>`.
+
+### Почему
+
+| Свойство | Назначение |
+| --- | --- |
+| `Title` | NuGet metadata |
+| `AssemblyTitle` | Assembly attribute |
+
+* * *
+
+Вариант B — вычислять автоматически
+-----------------------------------
+
+Например:
+
+```xml
+<AssemblyTitle>$(AssemblyName)</AssemblyTitle>
+```
+
+или:
+
+```xml
+<AssemblyTitle>SpecSPDS ($(AssemblyName))</AssemblyTitle>
+```
+
+* * *
+
+Почему `<Title>` вообще существует
+==================================
+
+### Разница
+
+| Свойство | Используется для |
+| --- | --- |
+| `Title` | NuGet |
+| `AssemblyTitle` | CLR attribute |
+
+Это часто путают.
+
+* * *
+
+Рекомендуемая схема для твоего проекта
+======================================
+
+В `Directory.Build.props`:
+
+```xml
+<Product>SpecSPDS</Product>
+<AssemblyTitle>SpecSPDS</AssemblyTitle>
+```
+
+А в отдельных проектах при необходимости:
+
+```xml
+<AssemblyTitle>SpecSPDS.nCad.23.0</AssemblyTitle>
+```
+
+* * *
+
+Итог
+====
+
+Ответ на твой вопрос
+--------------------
+
+> Почему `<Title>` не влияет?
+
+Потому что:
+
+✔ `<Title>` ≠ `AssemblyTitle`  
+✔ `AssemblyName` по умолчанию подставляется автоматически  
+✔ приоритет переопределения выше
+
+* * *
+
+Если хочешь, могу помочь глубже
+===============================
+
+Напиши:
+
+1.  Есть ли `AssemblyInfo.cs` в проекте?
+2.  Есть ли `<AssemblyTitle>` в `.csproj`?
+3.  Используешь ли `<GenerateAssemblyInfo>true/false>`?
+
+Тогда скажу точно, где именно переопределяется значение.
+
+1/2
 
 
 
