@@ -2,9 +2,9 @@
 
 **User:** dRz  
 **Created:** 1/17/2026 12:47:33  
-**Updated:** 1/18/2026 10:02:46  
-**Exported:** 1/19/2026 6:46:36  
-**Link:** [https://chatgpt.com/g/g-p-696bc645681c8191b062ee0233ef0e6c/c/696b5a88-7350-8328-8eab-a2b0161ee201](https://chatgpt.com/g/g-p-696bc645681c8191b062ee0233ef0e6c/c/696b5a88-7350-8328-8eab-a2b0161ee201)  
+**Updated:** 1/19/2026 14:29:30  
+**Exported:** 1/19/2026 14:34:31  
+**Link:** [https://chatgpt.com/g/g-p-696bc645681c8191b062ee0233ef0e6c-specspds/c/696b5a88-7350-8328-8eab-a2b0161ee201](https://chatgpt.com/g/g-p-696bc645681c8191b062ee0233ef0e6c-specspds/c/696b5a88-7350-8328-8eab-a2b0161ee201)  
 
 ## Prompt:
 nlog
@@ -2066,6 +2066,1235 @@ InternalLogger.LogLevel = LogLevel.Warn;
 > `Debug/Trace` — крайний случай.
 
 Если хочешь — могу расшифровать **конкретные сообщения InternalLogger**, какие из них критичны, а какие можно игнорировать.
+
+## Prompt:
+Nlog
+Пишем логи в лоадере
+В адаптере лог не молчит, он пытается писать в теже файлы
+Ошибка доступа
+Nlog два независимых процесса ничего друг о друге не знают
+Надо их развести по разным логам, но
+Nlog.config общий
+Какие варианты?
+
+## Response:
+Ситуация понятна.  
+Это **не баг NLog**, а следствие того, что:
+
+*   loader и adapter — **два независимых процесса**
+*   оба читают **один `nlog.config`**
+*   оба пытаются писать **в одни и те же файлы**
+*   файловые targets по умолчанию **эксклюзивные**  
+    → _Access denied_
+
+Ниже — **реальные варианты**, от правильных к компромиссным.
+
+* * *
+
+Базовый факт (важно зафиксировать)
+==================================
+
+> **NLog.config может быть общим,  
+> а лог-файлы — разными.**
+
+Это и есть нормальное решение.
+
+* * *
+
+Вариант 1 (рекомендуемый): разные каталоги + `${processname}` / `${processid}`
+------------------------------------------------------------------------------
+
+### В `nlog.config`
+
+```xml
+<target xsi:type="File"
+        name="file"
+        fileName="${basedir}/logs/${processname}/app.log"
+        concurrentWrites="true"
+        keepFileOpen="false" />
+```
+
+или жёстче:
+
+```xml
+fileName="${basedir}/logs/${processname}-${processid}.log"
+```
+
+### Что даёт
+
+*   loader → `Loader.exe.log`
+*   adapter → `nanoCAD.exe.log`
+*   один config
+*   **нет конфликтов**
+*   легко читать
+
+✔ **Лучший вариант**
+
+* * *
+
+Вариант 2: разделение по `GlobalDiagnosticsContext` (GDC)
+---------------------------------------------------------
+
+### В loader
+
+```csharp
+GlobalDiagnosticsContext.Set("role", "loader");
+```
+
+### В adapter
+
+```csharp
+GlobalDiagnosticsContext.Set("role", "adapter");
+```
+
+### В `nlog.config`
+
+```xml
+fileName="${basedir}/logs/${gdc:role}.log"
+```
+
+### Плюсы
+
+*   явное разделение ролей
+*   один config
+*   можно добавлять правила
+
+⚠️ Требует **обязательной установки GDC до первого лога**
+
+* * *
+
+Вариант 3: разные rules по process / logger name
+------------------------------------------------
+
+### Logger name
+
+В loader:
+
+```csharp
+LogManager.GetLogger("SpecSPDS.Loader");
+```
+
+В adapter:
+
+```csharp
+LogManager.GetLogger("SpecSPDS.Adapter");
+```
+
+### `nlog.config`
+
+```xml
+<logger name="SpecSPDS.Loader*" writeTo="loaderFile" />
+<logger name="SpecSPDS.Adapter*" writeTo="adapterFile" />
+```
+
+### Минусы
+
+*   всё равно **один процесс = один файл**
+*   если два процесса → конфликт остаётся
+
+❌ **НЕ решает проблему файлов**
+
+* * *
+
+Вариант 4: разрешить совместную запись (НЕ рекомендую)
+------------------------------------------------------
+
+```xml
+<target xsi:type="File"
+        concurrentWrites="true"
+        keepFileOpen="false" />
+```
+
+### Почему плохо
+
+*   race conditions
+*   перемешанные строки
+*   падение производительности
+*   на Windows всё равно ловятся блокировки
+
+❌ Только как временный костыль
+
+* * *
+
+Вариант 5: loader вообще не пишет в файл
+----------------------------------------
+
+Loader:
+
+```xml
+writeTo="trace"
+```
+
+Adapter:
+
+```xml
+writeTo="file"
+```
+
+Используется если:
+
+*   loader живёт миллисекунды
+*   нужен только diagnostic output
+
+* * *
+
+Архитектурно правильная модель (рекомендую)
+===========================================
+
+```text
+nlog.config (один)
+└─ logs/
+   ├─ loader/
+   │   └─ loader.log
+   └─ nanocad/
+       └─ adapter.log
+```
+
+### Реализация (без кода)
+
+```xml
+fileName="${basedir}/logs/${processname}/${shortdate}.log"
+```
+
+* * *
+
+Почему это **единственно правильный путь**
+------------------------------------------
+
+*   NLog **не IPC**
+*   процессы **ничего не знают друг о друге**
+*   файлы — общий ресурс
+*   разделение по процессу — must-have
+
+* * *
+
+Короткий вывод
+--------------
+
+> ❌ Делить один лог-файл между процессами — ошибка  
+> ✅ Делить **каталоги / имена файлов** — правильно  
+> ✅ `nlog.config` может оставаться общим
+
+* * *
+
+Если хочешь — могу:
+
+*   предложить **идеальный `nlog.config` под loader + nanoCAD**
+*   или показать, как аккуратно внедрить `GDC` в твой bootstrap без race-condition
+
+## Prompt:
+<logger name="SpecSPDS.Loader*" writeTo="loaderFile" />
+<logger name="SpecSPDS.Adapter*" writeTo="adapterFile" />
+Никакого противоречия
+target файлы разные
+
+## Response:
+Формально ты прав: **противоречия нет**, _если_ `loaderFile` и `adapterFile` — **разные file-targets** с **разными путями**.  
+Но есть несколько нюансов, из-за которых на практике это часто «ломается».
+
+Разберём аккуратно.
+
+* * *
+
+Когда ЭТО РАБОТАЕТ
+------------------
+
+```xml
+<targets>
+  <target xsi:type="File"
+          name="loaderFile"
+          fileName="${basedir}/logs/loader/loader.log" />
+
+  <target xsi:type="File"
+          name="adapterFile"
+          fileName="${basedir}/logs/adapter/adapter.log" />
+</targets>
+
+<rules>
+  <logger name="SpecSPDS.Loader*" writeTo="loaderFile" />
+  <logger name="SpecSPDS.Adapter*" writeTo="adapterFile" />
+</rules>
+```
+
+### Условия
+
+*   ✔ **пути реально разные**
+*   ✔ loader логирует **только** через `SpecSPDS.Loader*`
+*   ✔ adapter логирует **только** через `SpecSPDS.Adapter*`
+*   ✔ **нет других правил**, которые пишут в общий target
+
+➡ **конфликтов не будет**, даже при двух процессах.
+
+* * *
+
+Где обычно возникает «ошибка доступа»
+-------------------------------------
+
+### 1\. Есть fallback-правило
+
+Очень частая ситуация:
+
+```xml
+<logger name="*" minlevel="Info" writeTo="file" />
+```
+
+И `file`:
+
+```xml
+fileName="logs/app.log"
+```
+
+➡ **оба процесса всё равно пишут в `app.log`**,  
+даже если выше есть Loader / Adapter rules.
+
+**NLog применяет ВСЕ подходящие rules**, не первое.
+
+#### Исправление
+
+```xml
+<logger name="SpecSPDS.Loader*" writeTo="loaderFile" final="true" />
+<logger name="SpecSPDS.Adapter*" writeTo="adapterFile" final="true" />
+```
+
+* * *
+
+### 2\. Namespace не совпадает с `logger name`
+
+Например:
+
+```csharp
+namespace SpecSPDS.NCad.Adapter
+{
+}
+```
+
+А rule:
+
+```xml
+name="SpecSPDS.Adapter*"
+```
+
+➡ правило **не матчится**, лог летит в fallback.
+
+#### Проверка
+
+Временно:
+
+```xml
+<logger name="*" minlevel="Trace" writeTo="trace" />
+```
+
+Если видишь лог — значит namespace не тот.
+
+* * *
+
+### 3\. Используется `GetCurrentClassLogger()`
+
+```csharp
+LogManager.GetCurrentClassLogger();
+```
+
+Имя логгера = **полное имя класса**, не проекта.
+
+➡ правило должно совпадать с **namespace**, а не assembly name.
+
+* * *
+
+### 4\. Один и тот же target используется в двух rules
+
+```xml
+<logger name="SpecSPDS.Loader*" writeTo="file" />
+<logger name="SpecSPDS.Adapter*" writeTo="file" />
+```
+
+Даже если **файл разный через layout** —  
+NLog считает target **одним** → один file-handle.
+
+❌ конфликт.
+
+* * *
+
+Как сделать «железобетонно»
+---------------------------
+
+### 1\. Жёсткое разделение + final
+
+```xml
+<logger name="SpecSPDS.Loader*" writeTo="loaderFile" final="true" />
+<logger name="SpecSPDS.*" writeTo="adapterFile" final="true" />
+```
+
+### 2\. И никаких общих file-targets ниже
+
+* * *
+
+Проверка через InternalLogger
+-----------------------------
+
+С твоей рабочей схемой `InternalLogger` ты увидишь строки вида:
+
+```
+Skipping rule because final was set
+Writing to target 'adapterFile'
+```
+
+Если видишь попытку писать в другой target — проблема найдена.
+
+* * *
+
+Короткий вывод
+--------------
+
+> **Противоречия нет**,  
+> **ЕСЛИ**:
+> 
+> *   разные `FileTarget`
+> *   нет fallback-file-rule
+> *   namespace совпадает
+> *   `final="true"` там, где нужно
+>     
+
+В 90% кейсов «Access denied» возникает из-за **скрытого общего target’а**.
+
+Если хочешь — скинь **весь `nlog.config`**, я укажу конкретную строку, где происходит конфликт.
+
+## Prompt:
+LogManager.GetLogger("SpecSPDS.Loader");
+Покажи как этим пользоваться
+
+## Response:
+Ниже — **минимально корректный и практичный** способ пользоваться `LogManager.GetLogger("SpecSPDS.Loader")` при разделении логов **лоадера** и **адаптера** в одном `NLog.config`.
+
+* * *
+
+1\. Конфигурация (`NLog.config`)
+--------------------------------
+
+Ключевое: **разные targets + правила по имени логгера**.
+
+```xml
+<nlog xmlns="http://www.nlog-project.org/schemas/NLog.xsd"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      autoReload="true">
+
+  <targets>
+    <target xsi:type="File"
+            name="loaderFile"
+            fileName="${basedir}/logs/loader.log"
+            layout="${longdate}|${level}|${logger}|${message}" />
+
+    <target xsi:type="File"
+            name="adapterFile"
+            fileName="${basedir}/logs/adapter.log"
+            layout="${longdate}|${level}|${logger}|${message}" />
+  </targets>
+
+  <rules>
+    <logger name="SpecSPDS.Loader*"  minlevel="Info" writeTo="loaderFile" />
+    <logger name="SpecSPDS.Adapter*" minlevel="Info" writeTo="adapterFile" />
+  </rules>
+</nlog>
+```
+
+> Здесь **нет противоречий**:  
+> маршрутизация идёт **по имени логгера**, а не по процессу или assembly.
+
+* * *
+
+2\. Лоадер — получение логгера
+------------------------------
+
+```csharp
+using NLog;
+
+namespace SpecSPDS.Loader
+{
+    internal static class LoaderLog
+    {
+        public static readonly Logger Log =
+            LogManager.GetLogger("SpecSPDS.Loader");
+    }
+}
+```
+
+Использование:
+
+```csharp
+LoaderLog.Log.Info("Loader started");
+LoaderLog.Log.Error(ex, "Failed to load adapter");
+```
+
+➡ все записи уйдут **только** в `loader.log`.
+
+* * *
+
+3\. Адаптер — отдельный логгер
+------------------------------
+
+```csharp
+using NLog;
+
+namespace SpecSPDS.Adapter.NCad
+{
+    internal static class AdapterLog
+    {
+        public static readonly Logger Log =
+            LogManager.GetLogger("SpecSPDS.Adapter.NCad");
+    }
+}
+```
+
+Использование:
+
+```csharp
+AdapterLog.Log.Info("Adapter initialized");
+```
+
+➡ всё уйдёт **только** в `adapter.log`.
+
+* * *
+
+4\. Почему это работает (и важно)
+---------------------------------
+
+### ✔ NLog не «делит файлы по процессам»
+
+Он делит **по имени логгера**.
+
+```
+LogManager.GetLogger("SpecSPDS.Loader")
+          ↓
+logger name="SpecSPDS.Loader*"
+          ↓
+loaderFile
+```
+
+* * *
+
+5\. Типичная ошибка (из-за которой у тебя был Access Denied)
+------------------------------------------------------------
+
+```csharp
+LogManager.GetCurrentClassLogger();
+```
+
+Если:
+
+*   класс `Adapter` живёт в `SpecSPDS.Loader`
+*   или namespace не совпадает с rule
+
+👉 логгер **попадает не в тот target**, и оба процесса пишут в один файл.
+
+* * *
+
+6\. Рекомендованный паттерн (жёстко)
+------------------------------------
+
+### ❌ Не так
+
+```csharp
+private static readonly Logger Log = LogManager.GetCurrentClassLogger();
+```
+
+### ✅ Так
+
+```csharp
+private static readonly Logger Log =
+    LogManager.GetLogger("SpecSPDS.Adapter");
+```
+
+или
+
+```csharp
+LogManager.GetLogger($"SpecSPDS.Adapter.{adapterName}");
+```
+
+* * *
+
+7\. Если всё равно возможны конфликты
+-------------------------------------
+
+Добавь страховку:
+
+```xml
+<target xsi:type="File"
+        keepFileOpen="false"
+        concurrentWrites="true"
+        ... />
+```
+
+Но это **вспомогательно**, не основное решение.
+
+* * *
+
+Короткий вывод
+--------------
+
+*   ✔ один `NLog.config` — нормально
+*   ✔ разные targets — правильно
+*   ✔ **явные имена логгеров** — обязательно
+*   ❌ `GetCurrentClassLogger()` — зло в лоадерах
+
+Если нужно — покажу:
+
+*   фабрику логгеров
+*   передачу `ILogger` из loader → adapter
+*   или схему для unit-тестов без CAD
+
+## Prompt:
+Т.е. можно несколько логеров в классе и каждый пишет в свой таргет?
+
+## Response:
+Коротко: **да, можно**.  
+Чуть точнее: **в одном классе можно иметь несколько `Logger`, и каждый будет писать в свой target — если у них разные имена и под них есть правила**.
+
+Ниже — строго по делу.
+
+* * *
+
+1\. Как это выглядит в коде
+---------------------------
+
+```csharp
+using NLog;
+
+internal sealed class EntryPoint
+{
+    private static readonly Logger LoaderLog =
+        LogManager.GetLogger("SpecSPDS.Loader");
+
+    private static readonly Logger AdapterLog =
+        LogManager.GetLogger("SpecSPDS.Adapter");
+
+    public void Run()
+    {
+        LoaderLog.Info("Loader logic");
+        AdapterLog.Info("Adapter logic");
+    }
+}
+```
+
+➡ `LoaderLog` → `loaderFile`  
+➡ `AdapterLog` → `adapterFile`
+
+* * *
+
+2\. Почему это работает
+-----------------------
+
+В NLog:
+
+*   `Logger` — **лёгкий объект**
+*   он не “привязан” к классу
+*   маршрутизация идёт **исключительно по имени**
+
+```text
+Logger.Name
+  ↓
+<logger name="SpecSPDS.Loader*">
+  ↓
+target
+```
+
+Класс тут вообще ни при чём.
+
+* * *
+
+3\. Конфигурация (напоминание)
+------------------------------
+
+```xml
+<rules>
+  <logger name="SpecSPDS.Loader*"  writeTo="loaderFile" />
+  <logger name="SpecSPDS.Adapter*" writeTo="adapterFile" />
+</rules>
+```
+
+* * *
+
+4\. Когда это **нормально**, а когда — **плохо**
+------------------------------------------------
+
+### ✅ Нормально
+
+*   лоадер + адаптер в одном процессе
+*   инфраструктурные vs доменные логи
+*   bootstrap / init / teardown
+*   временно, для разведения потоков логов
+
+### ❌ Плохо
+
+*   логгер на каждый метод
+*   логгер “по настроению”
+*   логгер как замена `if`
+
+* * *
+
+5\. Более чистый вариант (если хочется порядка)
+-----------------------------------------------
+
+```csharp
+internal static class Loggers
+{
+    public static Logger Loader   { get; } =
+        LogManager.GetLogger("SpecSPDS.Loader");
+
+    public static Logger Adapter  { get; } =
+        LogManager.GetLogger("SpecSPDS.Adapter");
+}
+```
+
+Использование:
+
+```csharp
+Loggers.Loader.Info("...");
+Loggers.Adapter.Warn("...");
+```
+
+* * *
+
+6\. Важное ограничение
+----------------------
+
+> **Один вызов логгера = один target (по правилам)**
+
+Если у тебя:
+
+```xml
+<logger name="SpecSPDS.*" writeTo="file1" />
+<logger name="SpecSPDS.Adapter*" writeTo="file2" />
+```
+
+— `Adapter` может писать **в оба файла**, если не ограничить `final="true"`.
+
+```xml
+<logger name="SpecSPDS.Adapter*" writeTo="adapterFile" final="true" />
+```
+
+* * *
+
+Итог
+----
+
+*   ✔ несколько логгеров в одном классе — допустимо
+*   ✔ каждый пишет в свой файл — штатно
+*   ✔ конфиг один
+*   ❗ контроль имён логгеров важнее namespace’ов
+
+Если хочешь — могу показать **DI-вариант** или **строгое разделение loader/adapter без шансов пересечения**.
+
+## Prompt:
+<logger name="SpecSPDS.*" writeTo="file1" />
+<logger name="SpecSPDS.Adapter*" writeTo="file2" />
+Возможны постановочные знаки?
+
+## Response:
+Да. В правилах NLog используются **шаблоны (wildcards)**, и там есть нюансы, которые важно понимать. Коротко и формально.
+
+* * *
+
+1\. Какие «знаки» вообще возможны
+---------------------------------
+
+В `logger name="..."` **только два спецсимвола**:
+
+| Символ | Значение |
+| --- | --- |
+| `*` | Любая последовательность символов (включая `.`) |
+| `?` | **Не поддерживается** |
+
+❌ Регулярных выражений нет  
+❌ `?`, `+`, `[]`, `|` — **не работают**
+
+* * *
+
+2\. Как именно работает `*`
+---------------------------
+
+```xml
+<logger name="SpecSPDS.*" />
+```
+
+Совпадёт с:
+
+*   `SpecSPDS.Loader`
+*   `SpecSPDS.Adapter`
+*   `SpecSPDS.Adapter.Init`
+*   `SpecSPDS.Anything.At.All`
+
+То есть `*` **поглощает всё, включая точки**.
+
+* * *
+
+3\. Твой пример — что реально произойдёт
+----------------------------------------
+
+```xml
+<logger name="SpecSPDS.*" writeTo="file1" />
+<logger name="SpecSPDS.Adapter*" writeTo="file2" />
+```
+
+Для логгера:
+
+```csharp
+LogManager.GetLogger("SpecSPDS.Adapter.Init");
+```
+
+➡ Совпадут **ОБА правила**
+
+Результат:
+
+*   лог пойдёт в `file1`
+*   лог пойдёт в `file2`
+
+Это **не конфликт**, а ожидаемое поведение.
+
+* * *
+
+4\. Как «развести» правила правильно
+------------------------------------
+
+### Вариант 1 — `final="true"` (рекомендуется)
+
+```xml
+<logger name="SpecSPDS.Adapter*" writeTo="file2" final="true" />
+<logger name="SpecSPDS.*" writeTo="file1" />
+```
+
+👉 Если совпало `Adapter*` — дальше правила **не проверяются**
+
+* * *
+
+### Вариант 2 — порядок + `final`
+
+Всегда:
+
+*   **более специфичное правило — выше**
+*   общее — ниже
+
+* * *
+
+5\. Типичные ошибки
+-------------------
+
+### ❌ Ожидание «приоритета по длине имени»
+
+NLog **не сортирует** правила автоматически.
+
+### ❌ Надежда на namespace
+
+Namespace — это просто строка.  
+NLog его **не понимает**, он матчится как текст.
+
+* * *
+
+6\. Рекомендуемая схема для loader / adapter
+--------------------------------------------
+
+```xml
+<rules>
+  <logger name="SpecSPDS.Loader*"  writeTo="loaderFile"  final="true" />
+  <logger name="SpecSPDS.Adapter*" writeTo="adapterFile" final="true" />
+  <logger name="SpecSPDS.*"        writeTo="commonFile" />
+</rules>
+```
+
+Поведение:
+
+*   Loader → только loaderFile
+*   Adapter → только adapterFile
+*   Остальное → commonFile
+
+* * *
+
+Итог
+----
+
+*   ✔ `*` — единственный «постановочный» знак
+*   ✔ правила **могут матчиться одновременно**
+*   ❗ без `final="true"` будет мультизапись
+*   ✔ контроль — через порядок + `final`
+
+Если нужно — разберём **почему в adapter `Initialize()` лог теряется**, это уже связано не с шаблонами, а с жизненным циклом NLog.
+
+## Prompt:
+Т.е правила применяются в том порядке как заданы?
+
+## Response:
+Да. **Строго в том порядке, в котором они заданы в `nlog.config`.**
+
+Это ключевое правило NLog.
+
+* * *
+
+1\. Алгоритм применения правил (упрощённо)
+------------------------------------------
+
+Для каждого события логирования:
+
+1.  Берётся `Logger.Name`
+2.  NLog **идёт сверху вниз** по `<rules>`
+3.  Если имя совпало с правилом:
+    *   событие отправляется в указанные `targets`
+    *   если `final="true"` → **остановка**
+4.  Если `final` нет → проверка продолжается
+
+* * *
+
+2\. Следствие из этого
+----------------------
+
+```xml
+<logger name="SpecSPDS.*" writeTo="file1" />
+<logger name="SpecSPDS.Adapter*" writeTo="file2" />
+```
+
+Для `SpecSPDS.Adapter.Init`:
+
+1.  Совпадает `SpecSPDS.*` → запись в `file1`
+2.  Совпадает `SpecSPDS.Adapter*` → запись в `file2`
+
+➡ запись **в два файла**
+
+* * *
+
+3\. Правильный порядок
+----------------------
+
+```xml
+<logger name="SpecSPDS.Adapter*" writeTo="file2" final="true" />
+<logger name="SpecSPDS.*"        writeTo="file1" />
+```
+
+Теперь:
+
+*   Adapter → только `file2`
+*   Остальные → `file1`
+
+* * *
+
+4\. NLog не делает «best match»
+-------------------------------
+
+Важно:
+
+*   ❌ нет приоритета по длине имени
+*   ❌ нет «самого точного правила»
+*   ❌ нет автоматической оптимизации
+
+Только линейный проход.
+
+* * *
+
+5\. Практическое правило
+------------------------
+
+> **От частного к общему + `final="true"`**
+
+Всегда.
+
+* * *
+
+6\. Мини-чеклист для тебя
+-------------------------
+
+*    специфичные правила выше
+*    общие — ниже
+*    `final="true"` там, где лог **не должен идти дальше**
+*    один логгер → один target (если это цель)
+
+* * *
+
+Итог
+----
+
+*   ✔ порядок правил имеет значение
+*   ✔ применяется сверху вниз
+*   ✔ `final="true"` — единственный способ остановить цепочку
+
+Если нужно, дальше можно разобрать:
+
+*   как это влияет на `Initialize()` адаптера
+*   или как безопасно жить с **двумя NLog в одном процессе**
+
+## Prompt:
+Покажи как из кода задать путь к файлу
+Минимальный nlog.config и код
+
+## Response:
+Ниже — **минимально возможная** схема:  
+путь к файлу задаётся **из кода**, `nlog.config` остаётся статичным.
+
+* * *
+
+Минимальный `nlog.config`
+-------------------------
+
+```xml
+<?xml version="1.0" encoding="utf-8" ?>
+<nlog xmlns="http://www.nlog-project.org/schemas/NLog.xsd"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+
+  <targets>
+    <target xsi:type="File"
+            name="file"
+            fileName="${var:logDir}/app.log"
+            layout="${longdate}|${level}|${logger}|${message}" />
+  </targets>
+
+  <rules>
+    <logger name="*" minlevel="Info" writeTo="file" />
+  </rules>
+</nlog>
+```
+
+Ключевое:
+
+*   путь **не захардкожен**
+*   используется `${var:logDir}`
+
+* * *
+
+Минимальный код (NLog 6.x)
+--------------------------
+
+```csharp
+using NLog;
+
+internal static class Logging
+{
+    public static void Init(string logDir)
+    {
+        // задать переменную ДО загрузки конфига
+        LogManager.Configuration?.Variables["logDir"] = logDir;
+
+        LogManager.Setup()
+                  .LoadConfigurationFromFile("nlog.config");
+    }
+}
+```
+
+Использование:
+
+```csharp
+Logging.Init(@"C:\Temp\SpecSPDS");
+
+var log = LogManager.GetLogger("SpecSPDS.Loader");
+log.Info("Hello");
+```
+
+* * *
+
+Важные детали (коротко)
+-----------------------
+
+### 1\. Переменные читаются **в момент загрузки**
+
+Если изменить `Variables` **после** `LoadConfigurationFromFile` — файл уже создан.
+
+* * *
+
+### 2\. Более надёжный вариант (рекомендую)
+
+```csharp
+LogManager.Setup(setup =>
+{
+    setup.SetupVariables(v =>
+    {
+        v["logDir"] = logDir;
+    });
+
+    setup.LoadConfigurationFromFile("nlog.config");
+});
+```
+
+Это гарантирует порядок.
+
+* * *
+
+### 3\. Если нужен **разный путь** для loader / adapter
+
+```csharp
+v["logDir"] = isLoader
+    ? loaderPath
+    : adapterPath;
+```
+
+Конфиг остаётся один.
+
+* * *
+
+Альтернатива без `nlog.config` (на всякий)
+------------------------------------------
+
+```csharp
+var config = new NLog.Config.LoggingConfiguration();
+
+var file = new NLog.Targets.FileTarget("file")
+{
+    FileName = Path.Combine(logDir, "app.log")
+};
+
+config.AddRule(LogLevel.Info, LogLevel.Fatal, file);
+
+LogManager.Configuration = config;
+```
+
+* * *
+
+Итог
+----
+
+*   ✔ путь задаётся через `${var:...}`
+*   ✔ переменная — из кода
+*   ✔ конфиг минимальный и общий
+*   ✔ совместимо с loader / adapter
+
+Если нужно — покажу **динамическую смену пути без перезагрузки конфига**.
+
+## Prompt:
+Лог в XML. Json замедляет работу?
+В какой формат лучше логировать?
+
+## Response:
+Короткий ответ: **да, JSON дороже**, но разница имеет смысл **только при высоком объёме логов**. Ниже — разбор без мифов.
+
+* * *
+
+1\. Стоимость форматов (по возрастанию)
+---------------------------------------
+
+| Формат | Нагрузка | Комментарий |
+| --- | --- | --- |
+| **Plain text** | минимальная | строка + форматирование |
+| **XML** | средняя | экранирование, теги |
+| **JSON** | выше средней | сериализация, кавычки, структуры |
+
+JSON ≈ **1.3–2× медленнее**, чем простой текст  
+XML ≈ **1.1–1.4×**  
+(зависит от layout и объёма свойств)
+
+* * *
+
+2\. Где именно возникает overhead
+---------------------------------
+
+### JSON
+
+*   сериализация структуры
+*   экранирование строк
+*   больше аллокаций
+*   больший размер файла → больше I/O
+
+### XML
+
+*   теги + экранирование
+*   но структура проще, чем JSONLayout
+
+### Text
+
+*   обычный `StringBuilder`
+*   минимальные аллокации
+
+* * *
+
+3\. Когда это реально важно
+---------------------------
+
+| Сценарий | Формат |
+| --- | --- |
+| 10–100 логов/сек | любой |
+| UI / CAD-плагин | **text / XML** |
+| bootstrap / loader | **text** |
+| централизованный сбор (ELK, Seq) | JSON |
+| аудит / трассировка | XML |
+
+В nanoCAD-плагине бутылочное горлышко обычно:
+
+*   **I/O**
+*   **file lock**
+*   **инициализация CAD**
+
+Не формат лога.
+
+* * *
+
+4\. Практическая рекомендация для твоего кейса
+----------------------------------------------
+
+С учётом:
+
+*   loader + adapter
+*   разные процессы / домены
+*   файловые логи
+*   отладка, а не аналитика
+
+### 👉 **TextLayout или XMLLayout**
+
+#### Оптимальный текстовый layout
+
+```xml
+layout="${longdate}|${level}|${logger}|${message}${exception:format=ToString}"
+```
+
+#### Если нужна структура
+
+```xml
+<target xsi:type="File" name="xml"
+        fileName="app.xml">
+  <layout xsi:type="XmlLayout" />
+</target>
+```
+
+* * *
+
+5\. Почему не JSON по умолчанию
+-------------------------------
+
+*   сложнее читать руками
+*   дороже по CPU
+*   бессмысленен без агрегатора
+*   в CAD-плагине редко нужен
+
+* * *
+
+6\. Если всё же JSON
+--------------------
+
+Минимизировать ущерб:
+
+```xml
+<layout xsi:type="JsonLayout" includeAllProperties="false">
+  <attribute name="time" layout="${longdate}" />
+  <attribute name="level" layout="${level}" />
+  <attribute name="logger" layout="${logger}" />
+  <attribute name="msg" layout="${message}" />
+</layout>
+```
+
+Не использовать:
+
+*   `includeAllProperties="true"`
+*   deep scopes
+*   complex objects
+
+* * *
+
+Итог
+----
+
+*   ✔ JSON медленнее, но не «катастрофа»
+*   ✔ XML чуть дешевле, но тоже структурный
+*   ✔ **Text — лучший default**
+*   ✔ формат важен меньше, чем target и I/O
+
+**Рекомендация:**
+
+> loader → text  
+> adapter → text или XML  
+> JSON — только если есть потребитель
+
+Если хочешь — могу предложить **двухтаргетную схему**: text + JSON (Debug/Release).
 
 
 
