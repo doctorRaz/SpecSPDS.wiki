@@ -2,9 +2,9 @@
 
 **User:** dRz  
 **Created:** 1/17/2026 10:48:12  
-**Updated:** 1/19/2026 6:41:11  
-**Exported:** 1/19/2026 6:45:13  
-**Link:** [https://chatgpt.com/c/696b3e66-61e0-832a-89e1-c4cabb5537b4](https://chatgpt.com/c/696b3e66-61e0-832a-89e1-c4cabb5537b4)  
+**Updated:** 1/19/2026 9:59:51  
+**Exported:** 1/19/2026 10:31:22  
+**Link:** [https://chatgpt.com/g/g-p-696bc645681c8191b062ee0233ef0e6c-specspds/c/696b3e66-61e0-832a-89e1-c4cabb5537b4](https://chatgpt.com/g/g-p-696bc645681c8191b062ee0233ef0e6c-specspds/c/696b3e66-61e0-832a-89e1-c4cabb5537b4)  
 
 ## Prompt:
 NanoCad
@@ -2398,6 +2398,995 @@ public void Initialize()
 *   привести **финальную версию EntryPoint.cs целиком**
 *   предложить **единый формат логов loader + core**
 *   разобрать, **как отличать loader-лог от адаптер-лога**
+
+## Prompt:
+SpecSPDS для пути лога
+
+## Response:
+Подводя итог по **SpecSPDS** и логированию — фиксируем архитектурно корректный вариант.
+
+* * *
+
+1\. Что это такое по слоям
+--------------------------
+
+### Логирование — **инфраструктура**
+
+Причины:
+
+*   не содержит бизнес-логики SpecSPDS;
+*   используется bootstrap’ом, loader’ом и адаптерами;
+*   может быть заменено (NLog / Trace / file);
+*   не зависит от nanoCAD API напрямую.
+
+**Не сервис домена**, а техническая инфраструктура.
+
+* * *
+
+2\. Где размещать в проекте
+---------------------------
+
+Рекомендуемая структура:
+
+```
+SpecSPDS.Core
+ └─ Infrastructure
+    └─ Logging
+       ├─ IAppLogger.cs
+       ├─ FileLogger.cs
+       └─ LogCleaner.cs
+```
+
+Почему **Core**, а не `SpecSPDS.NCadXX`:
+
+*   путь лога — часть идентичности продукта SpecSPDS;
+*   лог нужен **до** загрузки адаптера;
+*   Core можно тестировать без CAD.
+
+Адаптер nanoCAD **использует**, но не определяет логгер.
+
+* * *
+
+3\. Путь лога для SpecSPDS
+--------------------------
+
+Единый, стабильный, не зависящий от версии CAD:
+
+```csharp
+%AppData%\SpecSPDS\Logs
+```
+
+Пример:
+
+```
+C:\Users\<user>\AppData\Roaming\SpecSPDS\Logs
+```
+
+Внутри — файлы:
+
+```
+specspds-2026-01-19.log
+```
+
+* * *
+
+4\. Класс логгера (минимальный, без NLog)
+-----------------------------------------
+
+### IAppLogger
+
+```csharp
+public interface IAppLogger
+{
+    void Info(string message);
+    void Warn(string message);
+    void Error(string message, Exception? ex = null);
+}
+```
+
+* * *
+
+### FileLogger
+
+```csharp
+public sealed class FileLogger : IAppLogger
+{
+    private readonly string _logFile;
+
+    public FileLogger(string basePath)
+    {
+        Directory.CreateDirectory(basePath);
+
+        _logFile = Path.Combine(
+            basePath,
+            $"specspds-{DateTime.Today:yyyy-MM-dd}.log");
+    }
+
+    public void Info(string message)  => Write("INFO", message);
+    public void Warn(string message)  => Write("WARN", message);
+    public void Error(string message, Exception? ex = null)
+        => Write("ERROR", $"{message}\n{ex}");
+
+    private void Write(string level, string message)
+    {
+        File.AppendAllText(
+            _logFile,
+            $"{DateTime.Now:HH:mm:ss} [{level}] {message}\n");
+    }
+}
+```
+
+* * *
+
+5\. Очистка логов (retention policy)
+------------------------------------
+
+### LogCleaner
+
+```csharp
+public static class LogCleaner
+{
+    public static void Clean(string logDir, int keepDays = 14)
+    {
+        if (!Directory.Exists(logDir))
+            return;
+
+        var border = DateTime.Today.AddDays(-keepDays);
+
+        foreach (var file in Directory.GetFiles(logDir, "*.log"))
+        {
+            if (File.GetCreationTime(file) < border)
+            {
+                try { File.Delete(file); }
+                catch { /* ignore */ }
+            }
+        }
+    }
+}
+```
+
+**Когда вызывать:**
+
+*   один раз при старте loader’а;
+*   **до** загрузки адаптера.
+
+* * *
+
+6\. Пример использования в Loader
+---------------------------------
+
+```csharp
+string logDir =
+    Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        "SpecSPDS",
+        "Logs");
+
+LogCleaner.Clean(logDir);
+
+IAppLogger logger = new FileLogger(logDir);
+
+try
+{
+    logger.Info("SpecSPDS loader started");
+
+    var adapter = AdapterFactory.LoadForHost();
+    adapter.Initialize();
+
+    logger.Info("Adapter initialized successfully");
+}
+catch (Exception ex)
+{
+    logger.Error("Failed to initialize SpecSPDS", ex);
+
+    // UI уведомление без падения хоста
+    McNotifier.Show(
+        "SpecSPDS не был загружен.\nПодробности см. в логах.",
+        McNotifierIcon.Error);
+}
+```
+
+* * *
+
+7\. Ответы на ключевые вопросы (коротко)
+----------------------------------------
+
+| Вопрос | Ответ |
+| --- | --- |
+| Есть ли смысл логировать loader | **Да**, это единственное место, где видно «почему не загрузилось» |
+| Чистить ли логи | **Да**, по дате |
+| Где хранить | `%AppData%\SpecSPDS\Logs` |
+| Сервис или инфраструктура | **Инфраструктура** |
+| Зависит от nanoCAD | **Нет** |
+
+* * *
+
+8\. Архитектурное правило (важно)
+---------------------------------
+
+> Loader **никогда не должен кидать исключения наружу**.  
+> Все ошибки — в лог + уведомление пользователю.
+
+Если нужно — следующим шагом можно:
+
+*   обернуть `IAppLogger` в NLog;
+*   добавить `CompositeLogger` (файл + Trace);
+*   связать лог с `AssemblyInformationalVersion`.
+
+Скажи, если нужен вариант именно под **NLog + nanoCAD Notifier target**.
+
+## Prompt:
+FileLogger возможно лучше static?
+
+## Response:
+Коротко: **нет, `FileLogger` не стоит делать `static`**.  
+Ниже — обоснование и допустимый компромисс.
+
+* * *
+
+Почему `static` — плохая идея
+-----------------------------
+
+### 1\. Жёсткая глобальная связанность
+
+```csharp
+static FileLogger
+```
+
+*   невозможно заменить реализацию (NLog / Trace / mock);
+*   усложняет тестирование;
+*   появляется скрытое глобальное состояние.
+
+Для **bootstrap / loader** это особенно критично.
+
+* * *
+
+### 2\. Неявная инициализация
+
+Статик почти всегда приводит к коду вида:
+
+```csharp
+FileLogger.Init(path);
+FileLogger.Info("...");
+```
+
+Проблемы:
+
+*   порядок вызовов не гарантирован;
+*   ошибки инициализации сложнее контролировать;
+*   сложнее понять жизненный цикл.
+
+* * *
+
+### 3\. Несколько хостов / адаптеров
+
+В перспективе:
+
+*   разные CAD (nanoCAD / MultiCAD);
+*   разные каталоги логов;
+*   разные политики retention.
+
+`static` это блокирует.
+
+* * *
+
+Что лучше вместо `static`
+-------------------------
+
+### Вариант 1 (рекомендуемый): **instance + DI вручную**
+
+```csharp
+IAppLogger logger = new FileLogger(logDir);
+```
+
+Передаётся:
+
+*   в loader;
+*   в bootstrap;
+*   в адаптер.
+
+Просто и прозрачно.
+
+* * *
+
+### Вариант 2 (допустимый компромисс): **static factory**
+
+Если не хочется таскать logger по всем конструкторам:
+
+```csharp
+public static class AppLog
+{
+    private static IAppLogger? _logger;
+
+    public static void Init(IAppLogger logger)
+        => _logger = logger;
+
+    public static IAppLogger Current =>
+        _logger ?? throw new InvalidOperationException("Logger not initialized");
+}
+```
+
+Использование:
+
+```csharp
+AppLog.Init(new FileLogger(logDir));
+
+AppLog.Current.Info("Loader started");
+```
+
+✔ контроль инициализации  
+✔ можно подменить реализацию  
+✖ всё ещё глобальный доступ (но управляемый)
+
+* * *
+
+Когда `static` допустим
+-----------------------
+
+Только если выполняются **все** условия:
+
+*   один файл лога навсегда;
+*   нет тестов;
+*   нет DI;
+*   код живёт строго внутри одного CAD-хоста;
+*   нет планов на расширение.
+
+**SpecSPDS под 23/24/26 этим условиям не соответствует.**
+
+* * *
+
+Архитектурный вывод
+-------------------
+
+| Вариант | Оценка |
+| --- | --- |
+| `static FileLogger` | ❌ |
+| `FileLogger` как instance | ✅ **лучший** |
+| `static AppLog + instance внутри` | ⚠ допустимо |
+
+* * *
+
+### Правило для SpecSPDS
+
+> **Логгер — инфраструктурный instance**,  
+> инициализируется в loader,  
+> используется через интерфейс.
+
+Если хочешь — дальше можно разобрать:
+
+*   thread-safety (`lock` / async);
+*   ротацию по размеру;
+*   миграцию на NLog без изменения Core.
+
+## Prompt:
+Мы пишем простой логер для лоадера, это автономная сборка, никаких core.
+Загрузили лоадер в инициализации он нашел или нет библиотеку адаптера, результат и ошибки записал в лог.
+Старые логи удалил по дате
+Ничего лишнего.
+Необходимый минимум
+
+## Response:
+Принято. Тогда фиксируем **минималистичную, автономную** реализацию **строго под loader**.  
+Без Core, без DI, без расширяемости «на будущее».
+
+* * *
+
+Принципы (жёстко)
+-----------------
+
+*   одна сборка (Loader);
+*   один каталог логов;
+*   файловый лог;
+*   очистка по дате;
+*   ошибки **не пробрасываются наружу**;
+*   логер **не используется адаптером**.
+
+* * *
+
+Архитектурное решение
+---------------------
+
+### Да, здесь **static уместен**
+
+Причины:
+
+*   loader живёт один раз;
+*   нет тестов;
+*   нет подмены реализации;
+*   нет повторного использования;
+*   лог — purely diagnostic.
+
+В этом **узком** контексте `static` — нормальный и рациональный выбор.
+
+* * *
+
+Минимальный API
+---------------
+
+```csharp
+internal static class LoaderLog
+{
+    void Init();
+    void Info(string message);
+    void Error(string message, Exception ex);
+}
+```
+
+* * *
+
+Каталог логов
+-------------
+
+Жёстко:
+
+```
+%AppData%\SpecSPDS\Loader\Logs
+```
+
+* * *
+
+Реализация
+----------
+
+### LoaderLog.cs
+
+```csharp
+internal static class LoaderLog
+{
+    private static string _logFile = string.Empty;
+
+    public static void Init()
+    {
+        try
+        {
+            string dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "SpecSPDS",
+                "Loader",
+                "Logs");
+
+            Directory.CreateDirectory(dir);
+            Cleanup(dir, keepDays: 14);
+
+            _logFile = Path.Combine(
+                dir,
+                $"loader-{DateTime.Today:yyyy-MM-dd}.log");
+
+            Write("INFO", "Loader initialized");
+        }
+        catch
+        {
+            // логер НИКОГДА не должен ломать загрузку CAD
+        }
+    }
+
+    public static void Info(string message)
+        => Write("INFO", message);
+
+    public static void Error(string message, Exception ex)
+        => Write("ERROR", $"{message}\n{ex}");
+
+    private static void Write(string level, string message)
+    {
+        if (string.IsNullOrEmpty(_logFile))
+            return;
+
+        try
+        {
+            File.AppendAllText(
+                _logFile,
+                $"{DateTime.Now:HH:mm:ss} [{level}] {message}\n");
+        }
+        catch
+        {
+            // игнорируем
+        }
+    }
+
+    private static void Cleanup(string dir, int keepDays)
+    {
+        DateTime border = DateTime.Today.AddDays(-keepDays);
+
+        foreach (var file in Directory.GetFiles(dir, "*.log"))
+        {
+            try
+            {
+                if (File.GetCreationTime(file) < border)
+                    File.Delete(file);
+            }
+            catch
+            {
+                // игнорируем
+            }
+        }
+    }
+}
+```
+
+* * *
+
+Использование в loader
+----------------------
+
+```csharp
+public void Initialize()
+{
+    LoaderLog.Init();
+
+    try
+    {
+        LoaderLog.Info("SpecSPDS loader started");
+
+        var adapter = AdapterResolver.Resolve();
+        adapter.Initialize();
+
+        LoaderLog.Info("Adapter loaded successfully");
+    }
+    catch (Exception ex)
+    {
+        LoaderLog.Error("Failed to load adapter", ex);
+
+        McNotifier.Show(
+            "SpecSPDS не загружен.\nПодробности см. в логах.",
+            McNotifierIcon.Error);
+    }
+}
+```
+
+* * *
+
+Почему это **правильно именно здесь**
+-------------------------------------
+
+*   ❌ нет NLog
+*   ❌ нет DI
+*   ❌ нет Core
+*   ❌ нет зависимостей
+*   ✅ диагностика старта
+*   ✅ не роняет host
+*   ✅ легко удалить / переписать
+
+* * *
+
+Архитектурное правило для loader
+--------------------------------
+
+> Loader — **одноразовый технический код**,  
+> логер в нём может быть `static`,  
+> но **не должен утекать дальше**.
+
+Если дальше будешь выносить loader в общий bootstrap —  
+тогда **static первым пойдёт под рефакторинг**.
+
+## Prompt:
+loader живёт один раз;
+Живет пока жив хост
+
+## Response:
+Корректное уточнение. Формулировку надо зафиксировать точнее.
+
+* * *
+
+Жизненный цикл loader’а
+-----------------------
+
+**Фактически:**
+
+*   сборка loader **загружается один раз**;
+*   `Initialize()` вызывается **один раз**;
+*   домен приложения живёт **пока живёт host (nanoCAD)**;
+*   `static`\-состояние живёт **всё время работы host**.
+
+То есть:
+
+> loader живёт **не “один раз”**,  
+> а **один раз инициализируется и дальше висит в AppDomain хоста**.
+
+* * *
+
+Влияет ли это на решение со `static`
+------------------------------------
+
+**Нет, критично не влияет**, потому что:
+
+### 1\. Нет повторной инициализации
+
+*   `Init()` вызывается один раз
+*   повторного конфигурирования не требуется
+
+### 2\. Нет параллельного использования
+
+*   loader не используется командами
+*   нет многопоточности
+*   нет повторных записей из разных контекстов
+
+### 3\. Нет сценария «перезапуска»
+
+*   loader нельзя выгрузить
+*   пересоздание состояния не требуется
+
+* * *
+
+Уточнённая формулировка правила
+-------------------------------
+
+Правильнее так:
+
+> Loader — **долгоживущий, но одноразово инициализируемый объект**,  
+> поэтому `static` допустим для **диагностического состояния**,  
+> которое:
+> 
+> *   не участвует в бизнес-логике;
+> *   не используется адаптерами;
+> *   не требует повторной инициализации.
+>     
+
+* * *
+
+Когда `static` станет ошибкой
+-----------------------------
+
+Сразу станет проблемой, если появится хотя бы одно из:
+
+*   команды начнут писать в лог loader’а;
+*   появится несколько адаптеров одновременно;
+*   логер понадобится вне loader’а;
+*   появится необходимость смены каталога логов;
+*   понадобится unit-тестирование.
+
+Тогда это **уже инфраструктура**, и:
+
+*   `static` → сервис
+*   конфигурация → извне
+*   логер → общий
+
+* * *
+
+Итог
+----
+
+В текущих условиях SpecSPDS loader:
+
+*   `static FileLogger` — **нормально**
+*   очистка логов при старте — **правильно**
+*   отсутствие зависимостей — **обязательно**
+*   игнорирование ошибок логера — **обязательно**
+
+Ты выбрал корректный уровень сложности для задачи.
+
+## Prompt:
+Как передать логеру specspds из assembly product для построения пути к каталогу логов?
+
+## Response:
+Коротко: **один раз прочитать `AssemblyProduct` и зафиксировать его внутри логера**.  
+Никаких прокидываний, интерфейсов и зависимостей.
+
+* * *
+
+Источник истины
+---------------
+
+Для loader’а правильный источник — **его собственная сборка**:
+
+```csharp
+typeof(EntryPoint).Assembly
+```
+
+Не `ExecutingAssembly`, не `GetCallingAssembly`.
+
+* * *
+
+Чтение AssemblyProduct
+----------------------
+
+```csharp
+internal static class AssemblyInfo
+{
+    public static readonly string Product = GetProduct();
+
+    private static string GetProduct()
+    {
+        var asm = typeof(EntryPoint).Assembly;
+
+        return asm
+            .GetCustomAttribute<AssemblyProductAttribute>()
+            ?.Product
+            ?? asm.GetName().Name
+            ?? "UnknownProduct";
+    }
+}
+```
+
+*   читается **один раз**;
+*   безопасный fallback;
+*   не зависит от host.
+
+* * *
+
+Использование в логере
+----------------------
+
+```csharp
+internal static class LoaderLog
+{
+    private static string _logFile = string.Empty;
+
+    public static void Init()
+    {
+        try
+        {
+            string product = AssemblyInfo.Product;
+
+            string dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                product,
+                "Loader",
+                "Logs");
+
+            Directory.CreateDirectory(dir);
+            Cleanup(dir, keepDays: 14);
+
+            _logFile = Path.Combine(
+                dir,
+                $"loader-{DateTime.Today:yyyy-MM-dd}.log");
+
+            Write("INFO", $"Loader initialized ({product})");
+        }
+        catch
+        {
+            // не ломаем host
+        }
+    }
+
+    // остальное без изменений
+}
+```
+
+* * *
+
+Почему это корректно архитектурно
+---------------------------------
+
+*   loader **сам знает, кто он**;
+*   нет передачи строк из `EntryPoint`;
+*   нет дублирования `SpecSPDS`;
+*   при ребрендинге меняется только `AssemblyInfo.cs`.
+
+* * *
+
+Где задаётся Product
+--------------------
+
+```csharp
+[assembly: AssemblyProduct("SpecSPDS")]
+```
+
+Жёстко. Явно. Без магии.
+
+* * *
+
+Итоговое правило
+----------------
+
+> **Путь логов = функция от AssemblyProduct loader’а.**  
+> Не от host, не от адаптера, не от версии CAD.
+
+Для loader’а это **единственная устойчивая идентичность**.
+
+## Prompt:
+Если сделать не static будет надежнее?
+Класс все равно будет жить    , пока не закроется хост?
+
+## Response:
+Короткий ответ: **нет, надёжнее не станет**.  
+Длинный — ниже, по пунктам.
+
+* * *
+
+1\. Время жизни
+---------------
+
+### `static`
+
+*   живёт в `AppDomain` хоста;
+*   уничтожается при закрытии nanoCAD.
+
+### `instance`
+
+*   объект живёт, пока на него есть ссылка;
+*   **сборка всё равно живёт до закрытия хоста**.
+
+**Итог:** время жизни _эквивалентно_.
+
+* * *
+
+2\. Надёжность (что вообще может пойти не так)
+----------------------------------------------
+
+| Риск | static | instance |
+| --- | --- | --- |
+| Утечки памяти | ❌ | ❌ |
+| Двойная инициализация | ❌ | ⚠️ возможно |
+| Потеря состояния | ❌ | ⚠️ возможно |
+| Ошибка конфигурации | ❌ | ❌ |
+| Крах host из-за логера | ❌ | ❌ |
+
+**Instance не даёт дополнительной защиты.**
+
+* * *
+
+3\. Где instance действительно лучше
+------------------------------------
+
+Только если есть хотя бы одно:
+
+*   несколько логеров;
+*   разные каталоги логов;
+*   конфигурация изнаружи;
+*   жизненный цикл короче host;
+*   unit-тесты.
+
+**У тебя этого нет.**
+
+* * *
+
+4\. Реальный риск instance в loader’е
+-------------------------------------
+
+```csharp
+new LoaderLog();
+new LoaderLog(); // случайно
+```
+
+*   два объекта;
+*   два файла;
+*   два Cleanup;
+*   гонки состояний.
+
+Со `static` это невозможно.
+
+* * *
+
+5\. Архитектурный критерий (ключевой)
+-------------------------------------
+
+> **Если объект логически глобален для сборки — он должен быть static.**
+
+Loader:
+
+*   один;
+*   глобальный;
+*   без сценариев подмены.
+
+* * *
+
+6\. Корректная формулировка
+---------------------------
+
+> Instance живёт **не надёжнее**,  
+> а **менее детерминированно**.
+
+* * *
+
+Итог
+----
+
+**Для loader’а:**
+
+*   `static` — **правильный выбор**
+*   `instance` — усложнение без выигрыша
+*   надёжность не увеличивается
+*   рисков становится больше
+
+Если когда-нибудь логер понадобится **вне loader’а** —  
+тогда это будет **другой класс**, в другой сборке, с другой архитектурой.
+
+## Prompt:
+Можно ли в логер передать product из лоадера?
+
+## Response:
+Коротко: **можно, но это хуже**, и вот почему.
+
+* * *
+
+Технически — да, можно
+----------------------
+
+Простейший вариант:
+
+```csharp
+LoaderLog.Init(product: "SpecSPDS");
+```
+
+И внутри:
+
+```csharp
+public static void Init(string product)
+{
+    _product = product;
+    ...
+}
+```
+
+Это **работоспособно**.
+
+* * *
+
+Почему архитектурно это слабее
+------------------------------
+
+### 1\. Дублирование источника истины
+
+*   `AssemblyProduct` уже существует;
+*   передаваемая строка — вторичный источник;
+*   возможна рассинхронизация:
+    *   атрибут = `SpecSPDS`
+    *   строка = `SpecSPDS.Loader`
+
+* * *
+
+### 2\. Связь `EntryPoint → Logger`
+
+Loader начинает:
+
+*   **знать**, как логер устроен;
+*   **отвечать** за его конфигурацию.
+
+Для loader’а это лишняя ответственность.
+
+* * *
+
+### 3\. Ухудшение сопровождаемости
+
+Через полгода:
+
+*   появится ещё один вызов `Init()`;
+*   кто-то передаст другое значение;
+*   лог «разъедется» по каталогам.
+
+* * *
+
+Когда передавать `product` оправдано
+------------------------------------
+
+**Только если выполняется хотя бы одно:**
+
+*   логер — часть Core;
+*   логер используется разными сборками;
+*   продукт не совпадает с `AssemblyProduct`;
+*   логер тестируется отдельно.
+
+Это **не твой случай**.
+
+* * *
+
+Рекомендованный вариант (ещё раз)
+---------------------------------
+
+```csharp
+var product =
+    typeof(EntryPoint).Assembly
+        .GetCustomAttribute<AssemblyProductAttribute>()
+        ?.Product;
+```
+
+И использовать его **внутри логера**, а не снаружи.
+
+* * *
+
+Итоговое правило
+----------------
+
+> **Если логер обслуживает одну сборку —  
+> он сам читает метаданные этой сборки.**
+
+Передача `product` извне:
+
+*   допустима технически;
+*   не добавляет надёжности;
+*   увеличивает связность.
+
+В твоей архитектуре — **не стоит**.
 
 
 
