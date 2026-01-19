@@ -1,9 +1,9 @@
 # Post-build event проблемы
 
-**User:** drz
+**User:** dRz  
 **Created:** 1/12/2026 7:55:08  
-**Updated:** 1/18/2026 11:35:44  
-**Exported:** 1/18/2026 12:49:57  
+**Updated:** 1/18/2026 13:24:15  
+**Exported:** 1/19/2026 6:47:11  
 **Link:** [https://chatgpt.com/c/69647e39-3720-832b-93fd-3d3f29da5518](https://chatgpt.com/c/69647e39-3720-832b-93fd-3d3f29da5518)  
 
 ## Prompt:
@@ -1512,6 +1512,721 @@ public sealed class PluginEntry : IExtensionApplication
 *   проверить **конкретный `.csproj`**
 *   предложить **переименование namespace в коде**
 *   сделать **миграционный чеклист без поломки бинарной совместимости**
+
+## Prompt:
+Намеспасе должно автоматически..
+Откуда лучше брать в проекте?
+
+## Response:
+Короткий ответ: **да, namespace должен формироваться автоматически**,  
+и **единственный корректный источник — `RootNamespace` проекта**.
+
+Ни путь к файлу, ни `AssemblyName` — **не подходят**.
+
+Ниже — чётко и по практике.
+
+* * *
+
+1️⃣ Откуда _правильно_ брать namespace
+--------------------------------------
+
+### ✅ Источник №1 (и единственный базовый)
+
+```xml
+<RootNamespace>dRz.Test.OpenDwg.NanoCAD26</RootNamespace>
+```
+
+Именно:
+
+*   Visual Studio
+*   MSBuild
+*   `dotnet new`  
+    используют **`RootNamespace`** как основу.
+
+* * *
+
+2️⃣ Как должен формироваться namespace автоматически
+----------------------------------------------------
+
+### Правильная формула
+
+```
+namespace = RootNamespace + относительный путь папки
+```
+
+Пример:
+
+**csproj**
+
+```xml
+<RootNamespace>dRz.Test.OpenDwg.Core</RootNamespace>
+```
+
+**Файл**
+
+```
+Services/Logging/NLogBootstrap.cs
+```
+
+**Namespace**
+
+```csharp
+namespace dRz.Test.OpenDwg.Core.Services.Logging;
+```
+
+Это **единственный масштабируемый вариант**.
+
+* * *
+
+3️⃣ Что НЕ использовать как источник
+------------------------------------
+
+### ❌ AssemblyName
+
+```xml
+<AssemblyName>dRz.OpenDwg.NC26</AssemblyName>
+```
+
+Почему нельзя:
+
+*   может отличаться от структуры кода
+*   часто CAD-специфичен
+*   может меняться для деплоя
+
+* * *
+
+### ❌ Имя проекта (`*.csproj`)
+
+VS может подставить, но:
+
+*   переименование проекта ломает namespace
+*   не всегда совпадает с архитектурой
+
+* * *
+
+### ❌ Физический путь файла
+
+Особенно плохо при `Link`:
+
+```csharp
+namespace Test.OpenDwg.NanoCAD26.Services; // ❌
+```
+
+Файл может физически лежать в другом проекте.
+
+* * *
+
+4️⃣ Практический шаблон для твоих проектов
+------------------------------------------
+
+### Core
+
+```xml
+<RootNamespace>dRz.Test.OpenDwg.Core</RootNamespace>
+```
+
+```csharp
+namespace dRz.Test.OpenDwg.Core.Logging;
+```
+
+* * *
+
+### nanoCAD 26
+
+```xml
+<RootNamespace>dRz.Test.OpenDwg.NanoCAD26</RootNamespace>
+```
+
+```csharp
+namespace dRz.Test.OpenDwg.NanoCAD26.Services;
+```
+
+* * *
+
+### AutoCAD
+
+```xml
+<RootNamespace>dRz.Test.OpenDwg.AutoCAD</RootNamespace>
+```
+
+```csharp
+namespace dRz.Test.OpenDwg.AutoCAD.Entry;
+```
+
+* * *
+
+5️⃣ Как добиться _автоматизма_ в Visual Studio
+----------------------------------------------
+
+### ✔ Один раз настроить проект
+
+1.  В `.csproj` **явно задать**:
+
+```xml
+<RootNamespace>...</RootNamespace>
+```
+
+2.  **Всегда создавать файлы через папки проекта**  
+    (не перетаскивать из Explorer)
+3.  В новых файлах **не редактировать namespace вручную**  
+    — VS сам возьмёт `RootNamespace + путь`
+
+* * *
+
+6️⃣ Когда автоматизм ломается (и это нормально)
+-----------------------------------------------
+
+| Ситуация | Почему |
+| --- | --- |
+| `Link` | путь виртуальный |
+| старые файлы | namespace задан ранее |
+| копипаст | VS не переименовывает |
+
+👉 В этих случаях **правильно не “чинить автоматизм”**,  
+а **привести namespace вручную один раз**.
+
+* * *
+
+7️⃣ Итог (как правило)
+----------------------
+
+**Правило одного источника истины**:
+
+> 🔹 _RootNamespace — единственный источник базового namespace_  
+> 🔹 _Namespace = RootNamespace + папка_  
+> 🔹 _AssemblyName — для загрузки, не для кода_
+
+Если хочешь, следующим шагом могу:
+
+*   показать **минимальный шаблон `.csproj`**
+*   показать **как безопасно массово выровнять namespace**
+*   или разобрать **конкретный файл из твоего репозитория**
+
+## Prompt:
+2
+
+## Response:
+Ок. **Пункт 2 — минимальный эталон `.csproj`**, с которого namespace будет формироваться **автоматически и правильно**.
+
+Ниже — **шаблон**, который можно копировать без изменений и использовать как базу.
+
+* * *
+
+✅ Минимальный правильный `.csproj`
+----------------------------------
+
+### Для **Core**
+
+```xml
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net6.0</TargetFramework>
+
+    <!-- ЕДИНСТВЕННЫЙ источник namespace -->
+    <RootNamespace>dRz.Test.OpenDwg.Core</RootNamespace>
+
+    <!-- Имя сборки может отличаться -->
+    <AssemblyName>dRz.Test.OpenDwg.Core</AssemblyName>
+
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+  </PropertyGroup>
+
+</Project>
+```
+
+* * *
+
+### Для **nanoCAD 26**
+
+```xml
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net6.0-windows7.0</TargetFramework>
+
+    <!-- БАЗА для namespace -->
+    <RootNamespace>dRz.Test.OpenDwg.NanoCAD26</RootNamespace>
+
+    <!-- Имя DLL под загрузчик CAD -->
+    <AssemblyName>dRz.Test.OpenDwg.NC26</AssemblyName>
+
+    <PlatformTarget>x64</PlatformTarget>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+  </PropertyGroup>
+
+</Project>
+```
+
+* * *
+
+### Для **AutoCAD**
+
+```xml
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+
+    <RootNamespace>dRz.Test.OpenDwg.AutoCAD</RootNamespace>
+    <AssemblyName>dRz.Test.OpenDwg.AC</AssemblyName>
+
+    <PlatformTarget>x64</PlatformTarget>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+  </PropertyGroup>
+
+</Project>
+```
+
+* * *
+
+🧠 Как теперь namespace формируется АВТОМАТИЧЕСКИ
+-------------------------------------------------
+
+### Структура проекта
+
+```
+Services/
+  Editor/
+    EditorService.cs
+```
+
+### Visual Studio сгенерирует:
+
+```csharp
+namespace dRz.Test.OpenDwg.NanoCAD26.Services.Editor;
+```
+
+🔹 без ручного ввода  
+🔹 без зависимости от пути на диске  
+🔹 стабильно при рефакторинге
+
+* * *
+
+❌ Чего в `.csproj` быть НЕ должно
+---------------------------------
+
+```xml
+<!-- НЕ НУЖНО -->
+<GenerateRootNamespace>true</GenerateRootNamespace>
+```
+
+```xml
+<!-- НЕ НУЖНО -->
+<RootNamespace>$(AssemblyName)</RootNamespace>
+```
+
+```xml
+<!-- НЕ НУЖНО -->
+<RootNamespace>$(MSBuildProjectName)</RootNamespace>
+```
+
+Это ломает масштабируемость.
+
+* * *
+
+🔒 Золотое правило (коротко)
+----------------------------
+
+> **RootNamespace задаётся один раз и никогда не вычисляется.**  
+> Всё остальное (папки, файлы) — вторично.
+
+* * *
+
+Следующий логичный шаг:
+
+*   **3️⃣** показать, как _массово выровнять namespace_ в существующем проекте **без поломки кода**
+*   **4️⃣** разобрать **конкретный `.csproj` из твоего репо** и привести к этому эталону
+
+Скажи номер.
+
+## Prompt:
+3
+
+## Response:
+Хорошо. **Пункт 3 — как массово выровнять namespace в существующем проекте**, аккуратно и без «сломать всё».
+
+Ниже — **проверенная последовательность**, именно под большие проекты и плагины CAD.
+
+* * *
+
+🎯 Цель
+-------
+
+Привести код к правилу:
+
+```
+namespace = RootNamespace + папки проекта
+```
+
+без:
+
+*   ручного редактирования сотен файлов
+*   поломки сборки
+*   изменения логики
+
+* * *
+
+1️⃣ Подготовка (обязательно)
+----------------------------
+
+### 1\. Проверить `RootNamespace`
+
+В `.csproj` **должно быть явно**:
+
+```xml
+<RootNamespace>dRz.Test.OpenDwg.NanoCAD26</RootNamespace>
+```
+
+Если его нет или он вычисляемый — **остановиться и исправить**.
+
+* * *
+
+### 2\. Привести структуру папок в порядок
+
+До:
+
+```
+CommandMC.cs
+ServicesCAD.cs
+Logging.cs
+```
+
+После:
+
+```
+Commands/
+  CommandMC.cs
+Services/
+  Cad/
+    ServicesCAD.cs
+Logging/
+  Logging.cs
+```
+
+❗ Это важно: **VS использует папки для namespace**.
+
+* * *
+
+2️⃣ Массовое выравнивание namespace (БЕЗ расширений)
+----------------------------------------------------
+
+### Шаг 1 — Выделить папку проекта
+
+`Right click → Properties → Default namespace`  
+(он должен совпадать с `RootNamespace`)
+
+* * *
+
+### Шаг 2 — Rename namespace (Visual Studio)
+
+1.  Открой файл
+2.  Поставь курсор на `namespace`
+3.  `Ctrl + .`
+4.  **Rename namespace to match folder**
+
+Visual Studio:
+
+*   изменит namespace
+*   обновит все `using`
+*   не тронет логику
+
+👉 Работает **надёжно**, если папки корректны.
+
+* * *
+
+### Шаг 3 — Повторить по папкам (не по файлам)
+
+Делай:
+
+*   `Logging`
+*   `Services`
+*   `Commands`
+
+Не делай:
+
+*   по одному файлу
+*   вперемешку
+
+* * *
+
+3️⃣ Быстрый способ (если файлов много)
+--------------------------------------
+
+### Multi-cursor + Replace
+
+Найди:
+
+```csharp
+namespace dRz.Test.OpenDwg;
+```
+
+Замени на:
+
+```csharp
+namespace dRz.Test.OpenDwg.NanoCAD26;
+```
+
+⚠ Только если:
+
+*   структура папок уже правильная
+*   namespace отличается только корнем
+
+* * *
+
+4️⃣ Что делать с `Link` (важно)
+-------------------------------
+
+### ❌ НЕ трогай namespace в linked-файлах
+
+```xml
+<Compile Include="..\Core\Logging.cs" Link="Logging\Logging.cs" />
+```
+
+Файл **принадлежит Core**, значит:
+
+```csharp
+namespace dRz.Test.OpenDwg.Core.Logging;
+```
+
+✔ даже если лежит в проекте nanoCAD  
+❌ не подстраивать под адаптер
+
+* * *
+
+5️⃣ Как проверить, что всё правильно
+------------------------------------
+
+### Чек-лист
+
+*    В проекте **один RootNamespace**
+*    В папке `Services` namespace заканчивается на `.Services`
+*    Нет namespace без CAD-суффикса в адаптерах
+*    Core не содержит `NanoCAD` / `AutoCAD`
+*    Нет одинаковых namespace в разных проектах
+
+* * *
+
+6️⃣ Типовые ошибки (из практики)
+--------------------------------
+
+### ❌ Ошибка 1
+
+```csharp
+namespace dRz.Test.OpenDwg;
+```
+
+(теряется принадлежность)
+
+* * *
+
+### ❌ Ошибка 2
+
+```csharp
+namespace dRz.Test.OpenDwg.NanoCAD26;
+```
+
+в Core-проекте
+
+* * *
+
+### ❌ Ошибка 3
+
+Одинаковый namespace в двух DLL  
+→ конфликт при загрузке плагинов
+
+* * *
+
+7️⃣ Когда можно остановиться
+----------------------------
+
+Ты всё сделал правильно, если:
+
+*   новый файл **автоматически** получает верный namespace
+*   можно удалить файл и создать заново — namespace совпадает
+*   `using` стали короче и логичнее
+
+* * *
+
+8️⃣ Рекомендация для твоего репо
+--------------------------------
+
+Для `Collection-of-nanoCAD-API-bugs / OpenDwg`:
+
+1.  Сначала **Core**
+2.  Потом nanoCAD 23
+3.  Потом nanoCAD 26
+4.  AutoCAD — в самом конце
+
+Так ты всегда знаешь, где ошибка.
+
+* * *
+
+Если хочешь дальше:
+
+*   могу разобрать **конкретную папку / файл**
+*   могу дать **regex для Replace**
+*   могу показать, как сделать это через **Roslyn-анализатор**
+
+## Prompt:
+Если в папке command есть подпапка  common или share?
+
+## Response:
+Коротко: **можно**, но с чётким правилом. Иначе получишь мусор в namespace.
+
+Ниже — **практика, которая работает**.
+
+* * *
+
+Варианты и рекомендации
+-----------------------
+
+### ✅ Вариант 1 (РЕКОМЕНДУЕМЫЙ)
+
+**`Commands/Common` — только базовые типы**
+
+```
+Commands/
+  Common/
+    CommandBase.cs
+    CommandContext.cs
+    ICommandHandler.cs
+  Export/
+    ExportCommand.cs
+  Import/
+    ImportCommand.cs
+```
+
+Namespace:
+
+```csharp
+dRz.Test.OpenDwg.NanoCAD26.Commands.Common
+dRz.Test.OpenDwg.NanoCAD26.Commands.Export
+```
+
+🔹 `Common` = **инфраструктура команд**  
+🔹 не содержит логики конкретной команды  
+🔹 не содержит nanoCAD API напрямую
+
+* * *
+
+### ⚠ Вариант 2 (допустим, но осторожно)
+
+**`Shared` — переиспользуемая логика нескольких команд**
+
+```
+Commands/
+  Shared/
+    SelectionHelper.cs
+    LayerResolver.cs
+  Export/
+  Import/
+```
+
+Namespace:
+
+```csharp
+.Commands.Shared
+```
+
+Ограничения:
+
+*   `Shared` **не знает**, кто его использует
+*   нет зависимостей `Export → Import`
+*   если файл используется вне `Commands` — **это не Shared**
+
+* * *
+
+❌ Чего делать НЕ стоит
+----------------------
+
+### ❌ `Commands/Common` с бизнес-логикой
+
+```csharp
+// Плохо
+Commands/Common/ExportLogic.cs
+```
+
+→ это уже `Services` или `UseCases`
+
+* * *
+
+### ❌ `Shared` как свалка
+
+```csharp
+Commands/Shared/Utils.cs
+```
+
+Если не можешь дать точное имя — файл в неправильном месте.
+
+* * *
+
+### ❌ `Common` + `Shared` одновременно
+
+Выбери **одно**:
+
+*   `Common` — база, контракты
+*   `Shared` — конкретные помощники
+
+* * *
+
+🧠 Как выбрать имя (быстрое правило)
+------------------------------------
+
+| Вопрос | Да → | Нет → |
+| --- | --- | --- |
+| Это абстракция? | `Common` | ↓ |
+| Используется ≥2 командами? | `Shared` | ↓ |
+| Знает про CAD API? | `Commands/*` | `Core/Services` |
+
+* * *
+
+🔒 Жёсткое правило namespace
+----------------------------
+
+> **`Common` и `Shared` не должны выходить за `Commands`**
+
+Если их начинают использовать:
+
+*   сервисы
+*   bootstrap
+*   другие проекты
+
+→ вынести в:
+
+```
+Core/
+  Commands/
+    Abstractions/
+```
+
+* * *
+
+Рекомендация для твоего проекта
+-------------------------------
+
+Для OpenDwg:
+
+*   `Commands/Common` — **ок**
+*   `Commands/Shared` — **если реально есть 2+ команды**
+*   иначе сразу `Services`
+
+* * *
+
+Если хочешь:
+
+*   разберём **конкретный файл**: `SelectionHelper.cs`
+*   покажу, **как это отразится в namespace**
+*   или дам **рефакторинг-решение**, куда лучше вынести сейчас
 
 
 
